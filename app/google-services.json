@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "78233520974",
+    "project_id": "ckdidong",
+    "storage_bucket": "ckdidong.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:78233520974:android:adec13e235d875357cac1f",
+        "android_client_info": {
+          "package_name": "com.tdtu.bankingapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAM3ig5etvfoSX_ebFNm3a4wSOqfi9T5vE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

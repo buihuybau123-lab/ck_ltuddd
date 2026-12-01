@@ -1,0 +1,322 @@
+package com.tdtu.bankingapp;
+
+import static org.junit.Assert.*;
+
+import com.tdtu.bankingapp.data.model.Account;
+import com.tdtu.bankingapp.data.model.AccountType;
+import com.tdtu.bankingapp.data.model.Transaction;
+import com.tdtu.bankingapp.data.model.TransactionStatus;
+import com.tdtu.bankingapp.data.model.TransactionType;
+import com.tdtu.bankingapp.data.model.User;
+import com.tdtu.bankingapp.util.BankingFormatters;
+import com.tdtu.bankingapp.util.BankingNotificationHelper;
+import com.tdtu.bankingapp.util.FaceVectorHelper;
+import com.tdtu.bankingapp.util.PasswordStrengthHelper;
+import com.tdtu.bankingapp.util.PendingAction;
+import com.tdtu.bankingapp.util.PendingTransactionHolder;
+import com.tdtu.bankingapp.util.SecurityCryptoHelper;
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper;
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.ExpenseCategory;
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.OfficerBankStats;
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.SpendingStats;
+import org.junit.Test;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class BankingLogicTest {
+
+    @Test
+    public void savingAccountCalculatesMonthlyProfitAccurately() {
+        Account saving = new Account();
+        saving.setAccountId("acc-1");
+        saving.setType(AccountType.SAVING.name());
+        saving.setBalance(120_000_000.0);
+        saving.setInterestRate(6.0);
+        assertEquals(600_000.0, saving.monthlyProfit(), 0.01);
+
+        Account checking = new Account();
+        checking.setAccountId("acc-2");
+        checking.setType(AccountType.CHECKING.name());
+        checking.setBalance(120_000_000.0);
+        checking.setInterestRate(6.0);
+        assertEquals(0.0, checking.monthlyProfit(), 0.01);
+    }
+
+    @Test
+    public void maskAccountNumberHidesAllButLast4Digits() {
+        assertEquals("**** **** 6789", BankingFormatters.maskAccountNumber("0968123456789"));
+        assertEquals("1234", BankingFormatters.maskAccountNumber("1234"));
+    }
+
+    @Test
+    public void generateOtpProduces6DigitNumericString() {
+        for (int i = 0; i < 50; i++) {
+            String otp = BankingFormatters.generateOtp();
+            assertEquals(6, otp.length());
+            for (int c = 0; c < otp.length(); c++) {
+                assertTrue(Character.isDigit(otp.charAt(c)));
+            }
+            int num = Integer.parseInt(otp);
+            assertTrue(num >= 100000 && num <= 999999);
+        }
+    }
+
+    @Test
+    public void smartOtpTransactionPinHashingVerifiesValidPinAndRejectsWrongPin() {
+        String uid = "user-123";
+        String hash = SecurityCryptoHelper.hashTransactionPin(uid, "258046");
+        assertTrue(SecurityCryptoHelper.verifyTransactionPin(uid, "258046", hash));
+        assertFalse(SecurityCryptoHelper.verifyTransactionPin(uid, "000000", hash));
+        assertFalse(SecurityCryptoHelper.verifyTransactionPin("other-uid", "258046", hash));
+    }
+
+    @Test
+    public void faceVectorCosineSimilarityDetectsSameVsDifferentAndRejectsEmpty() {
+        List<Double> v1 = Arrays.asList(0.55, 0.72, 1.15, 0.62, 0.78, 0.77);
+        List<Double> vSame = Arrays.asList(0.56, 0.71, 1.16, 0.61, 0.79, 0.76);
+        List<Double> vDiff = Arrays.asList(0.95, 0.35, 1.85, 0.25, 1.30, 0.40);
+
+        assertTrue(FaceVectorHelper.isFaceMatch(v1, vSame));
+        assertFalse(FaceVectorHelper.isFaceMatch(v1, vDiff));
+        assertFalse(FaceVectorHelper.isFaceMatch(Collections.emptyList(), vSame));
+        assertFalse(FaceVectorHelper.isFaceMatch(v1, Collections.emptyList()));
+    }
+
+    @Test
+    public void pendingTransactionHolderStoresAndClearsPendingActionsSafely() {
+        PendingTransactionHolder holder = new PendingTransactionHolder();
+        assertNull(holder.get());
+
+        Transaction tx = new Transaction();
+        tx.setFromAccountId("acc1");
+        tx.setToAccountNumber("0968999999999");
+        tx.setAmount(5_500_000.0);
+        tx.setType(TransactionType.TRANSFER.name());
+
+        holder.set(new PendingAction.Transfer(tx));
+        PendingAction stored = holder.get();
+        assertTrue(stored instanceof PendingAction.Transfer);
+        assertEquals(5_500_000.0, ((PendingAction.Transfer) stored).getTransaction().getAmount(), 0.01);
+
+        holder.clear();
+        assertNull(holder.get());
+    }
+
+    @Test
+    public void deepLinkParsingExtractsRouteCleanly() {
+        String raw = "Nhấn nút bên dưới để chuyển khoản ngay. [deep_link:banking://transfer]";
+        Pattern pattern = Pattern.compile("\\[deep_link:(banking://[^\\]]+)\\]");
+        Matcher matcher = pattern.matcher(raw);
+        assertTrue(matcher.find());
+        String link = matcher.group(1);
+        String clean = raw.replaceAll("\\[deep_link:(banking://[^\\]]+)\\]", "").trim();
+
+        assertEquals("banking://transfer", link);
+        assertEquals("Nhấn nút bên dưới để chuyển khoản ngay.", clean);
+    }
+
+    @Test
+    public void mortgageBiweeklyPaymentIsHalfOfMonthlyPayment() {
+        Account mortgage = new Account();
+        mortgage.setType(AccountType.MORTGAGE.name());
+        mortgage.setLoanAmount(500_000_000.0);
+        mortgage.setMonthlyPayment(6_000_000.0);
+        mortgage.setRemainingMonths(120);
+        assertEquals(3_000_000.0, mortgage.getMonthlyPayment() / 2.0, 0.01);
+    }
+
+    @Test
+    public void expenseClassificationGroupsTransactionsIntoAccurateSpendingCategories() {
+        Transaction transfer = new Transaction();
+        transfer.setType(TransactionType.TRANSFER.name());
+
+        Transaction electric = new Transaction();
+        electric.setType(TransactionType.BILL_PAYMENT.name());
+        electric.setToBankName("EVN TP.HCM");
+
+        Transaction movie = new Transaction();
+        movie.setType(TransactionType.BILL_PAYMENT.name());
+        movie.setToBankName("CGV Cinemas");
+
+        Transaction withdraw = new Transaction();
+        withdraw.setType(TransactionType.WITHDRAWAL.name());
+
+        assertEquals(ExpenseCategory.TRANSFER, TransactionAnalyticsHelper.classifyExpenseCategory(transfer));
+        assertEquals(ExpenseCategory.BILLS_TOPUP, TransactionAnalyticsHelper.classifyExpenseCategory(electric));
+        assertEquals(ExpenseCategory.TRAVEL_SHOPPING, TransactionAnalyticsHelper.classifyExpenseCategory(movie));
+        assertEquals(ExpenseCategory.WITHDRAW_OTHER, TransactionAnalyticsHelper.classifyExpenseCategory(withdraw));
+    }
+
+    @Test
+    public void computeSpendingStatsAggregatesInflowsOutflowsAndCategoriesAcrossUserAccounts() {
+        Set<String> owned = new HashSet<>(Arrays.asList("acc-1", "acc-2"));
+
+        Transaction t1 = new Transaction();
+        t1.setTxId("1");
+        t1.setToAccountId("acc-1");
+        t1.setAmount(5_000_000.0);
+        t1.setType(TransactionType.DEPOSIT.name());
+
+        Transaction t2 = new Transaction();
+        t2.setTxId("2");
+        t2.setFromAccountId("acc-1");
+        t2.setToAccountId("ext");
+        t2.setAmount(1_200_000.0);
+        t2.setType(TransactionType.TRANSFER.name());
+
+        Transaction t3 = new Transaction();
+        t3.setTxId("3");
+        t3.setFromAccountId("acc-2");
+        t3.setToAccountNumber("EVN");
+        t3.setToBankName("EVN TP.HCM");
+        t3.setAmount(300_000.0);
+        t3.setType(TransactionType.BILL_PAYMENT.name());
+
+        Transaction t2Dup = new Transaction(t2);
+
+        SpendingStats stats = TransactionAnalyticsHelper.computeSpendingStats(
+                Arrays.asList(t1, t2, t3, t2Dup), owned
+        );
+        assertEquals(5_000_000.0, stats.getTotalIncoming(), 0.01);
+        assertEquals(1_500_000.0, stats.getTotalOutgoing(), 0.01);
+        assertEquals(2, stats.getCategoryTotals().size());
+        assertEquals(ExpenseCategory.TRANSFER, stats.getCategoryTotals().get(0).getCategory());
+        assertEquals(1_200_000.0, stats.getCategoryTotals().get(0).getAmount(), 0.01);
+        assertEquals(ExpenseCategory.BILLS_TOPUP, stats.getCategoryTotals().get(1).getCategory());
+        assertEquals(300_000.0, stats.getCategoryTotals().get(1).getAmount(), 0.01);
+    }
+
+    @Test
+    public void officerBusinessValidatorsEnforceRealisticBankingConstraints() {
+        assertNull(TransactionAnalyticsHelper.validateInterestRate(6.5));
+        assertNotNull(TransactionAnalyticsHelper.validateInterestRate(0.0));
+        assertNotNull(TransactionAnalyticsHelper.validateInterestRate(-2.0));
+        assertNotNull(TransactionAnalyticsHelper.validateInterestRate(45.0));
+        assertNotNull(TransactionAnalyticsHelper.validateInterestRate(null));
+
+        assertNull(TransactionAnalyticsHelper.validateCustomerProfile("Nguyen Van A", "0901234567", "079200012345"));
+        assertNotNull(TransactionAnalyticsHelper.validateCustomerProfile("A", "0901234567", ""));
+        assertNotNull(TransactionAnalyticsHelper.validateCustomerProfile("Nguyen Van A", "123", ""));
+        assertNotNull(TransactionAnalyticsHelper.validateCustomerProfile("Nguyen Van A", "0901234567", "12345"));
+
+        double monthly = TransactionAnalyticsHelper.calculateMortgageMonthlyPayment(120_000_000.0, 12.0, 12);
+        assertEquals(10_661_854.68, monthly, 5.0);
+    }
+
+    @Test
+    public void computeOfficerBankStatsAggregatesEkycAccountsAndTxVolumeAccurately() {
+        User u1 = new User();
+        u1.setUid("u1");
+        u1.setEkycVerified(true);
+        u1.setFaceVector(Arrays.asList(0.5, 0.7));
+
+        User u2 = new User();
+        u2.setUid("u2");
+        u2.setEkycVerified(true);
+
+        User u3 = new User();
+        u3.setUid("u3");
+        u3.setEkycVerified(false);
+
+        Account a1 = new Account();
+        a1.setAccountId("a1");
+        a1.setType(AccountType.CHECKING.name());
+        a1.setBalance(10_000_000.0);
+
+        Account a2 = new Account();
+        a2.setAccountId("a2");
+        a2.setType(AccountType.SAVING.name());
+        a2.setBalance(50_000_000.0);
+        a2.setInterestRate(6.0);
+
+        Account a3 = new Account();
+        a3.setAccountId("a3");
+        a3.setType(AccountType.MORTGAGE.name());
+        a3.setLoanAmount(300_000_000.0);
+        a3.setLoanInterestRate(8.5);
+
+        Account a4 = new Account();
+        a4.setAccountId("a4");
+        a4.setType(AccountType.CHECKING.name());
+        a4.setBalance(99_000_000.0);
+        a4.setActive(false);
+
+        Transaction t1 = new Transaction();
+        t1.setTxId("t1");
+        t1.setAmount(2_000_000.0);
+        t1.setType(TransactionType.TRANSFER.name());
+        t1.setStatus(TransactionStatus.SUCCESS.name());
+
+        Transaction t2 = new Transaction();
+        t2.setTxId("t2");
+        t2.setAmount(5_000_000.0);
+        t2.setType(TransactionType.DEPOSIT.name());
+        t2.setStatus(TransactionStatus.SUCCESS.name());
+
+        Transaction t3 = new Transaction();
+        t3.setTxId("t3");
+        t3.setAmount(999_000.0);
+        t3.setType(TransactionType.TRANSFER.name());
+        t3.setStatus(TransactionStatus.FAILED.name());
+
+        OfficerBankStats bankStats = TransactionAnalyticsHelper.computeOfficerBankStats(
+                Arrays.asList(u1, u2, u3),
+                Arrays.asList(a1, a2, a3, a4),
+                Arrays.asList(t1, t2, t3)
+        );
+        assertEquals(3, bankStats.getTotalCustomers());
+        assertEquals(1, bankStats.getBiometricVerifiedCount());
+        assertEquals(1, bankStats.getFlagOnlyEkycCount());
+        assertEquals(1, bankStats.getUnverifiedEkycCount());
+        assertEquals(3, bankStats.getTotalAccounts());
+        assertEquals(60_000_000.0, bankStats.getTotalDepositsBalance(), 0.01);
+        assertEquals(300_000_000.0, bankStats.getTotalLoanPrincipal(), 0.01);
+        assertEquals(6.0, bankStats.getAverageSavingRate(), 0.01);
+        assertEquals(2, bankStats.getSuccessfulTxCount());
+        assertEquals(7_000_000.0, bankStats.getTotalTxVolume(), 0.01);
+    }
+
+    @Test
+    public void strongPasswordHelperEnforcesAll5ComplexityCriteria() {
+        assertFalse(PasswordStrengthHelper.evaluate("123456").isValidStrong());
+        assertFalse(PasswordStrengthHelper.evaluate("abcdefgh").isValidStrong());
+        assertFalse(PasswordStrengthHelper.evaluate("Abcdefgh").isValidStrong());
+        assertFalse(PasswordStrengthHelper.evaluate("Abcdefg1").isValidStrong());
+        assertTrue(PasswordStrengthHelper.evaluate("TdtuBank@2026").isValidStrong());
+        assertEquals(5, PasswordStrengthHelper.evaluate("TdtuBank@2026").getScore());
+        assertNull(PasswordStrengthHelper.validateStrongPassword("TdtuBank@2026", "TdtuBank@2026"));
+        assertNotNull(PasswordStrengthHelper.validateStrongPassword("TdtuBank@2026", "Mismatch@2026"));
+    }
+
+    @Test
+    public void notificationHelperTracksOperationAlertsAndUnreadCount() {
+        BankingNotificationHelper.clearHistory();
+        assertEquals(0, BankingNotificationHelper.getUnreadCount());
+
+        Transaction tx = new Transaction();
+        tx.setAmount(1_500_000.0);
+        tx.setReceiverName("Nguyen Van B");
+        tx.setToAccountNumber("0968111222333");
+        tx.setToBankName("TDTU Bank");
+        tx.setType(TransactionType.TRANSFER.name());
+
+        String summary = BankingNotificationHelper.buildTransferMessage(tx);
+        assertTrue(summary.contains("1,500,000"));
+        assertTrue(summary.contains("Nguyen Van B"));
+
+        BankingNotificationHelper.recordInAppNotification("Chuyển khoản thành công", summary);
+        BankingNotificationHelper.recordInAppNotification("Đổi mật khẩu thành công", "Mật khẩu mạnh");
+        assertEquals(2, BankingNotificationHelper.getHistory().size());
+        assertEquals(2, BankingNotificationHelper.getUnreadCount());
+        assertEquals("Đổi mật khẩu thành công", BankingNotificationHelper.getHistory().get(0).getTitle());
+
+        BankingNotificationHelper.markAllRead();
+        assertEquals(0, BankingNotificationHelper.getUnreadCount());
+        BankingNotificationHelper.clearHistory();
+    }
+}

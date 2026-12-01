@@ -1,0 +1,28 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Local machine configuration
+local.properties
+
+# Android Studio / IntelliJ IDE files
+.idea/
+*.iml
+
+# JVM heap dumps & crash logs
+*.hprof
+*.log
+hs_err_pid*.log
+replay_pid*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db

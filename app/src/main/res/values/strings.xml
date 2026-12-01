@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">TDTU Banking</string>
+    <string name="login">Đăng nhập</string>
+    <string name="register">Đăng ký</string>
+    <string name="email">Email</string>
+    <string name="password">Mật khẩu</string>
+    <string name="transfer">Chuyển khoản</string>
+    <string name="balance">Số dư</string>
+    <string name="transaction_history">Lịch sử giao dịch</string>
+    <string name="utilities">Tiện ích</string>
+    <string name="chat">Trợ lý AI</string>
+    <string name="map">Bản đồ</string>
+</resources>

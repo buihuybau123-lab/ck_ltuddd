@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.BankingApp" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.BankingApp.SplashScreen" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#1A237E</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_bank_logo</item>
+        <item name="postSplashScreenTheme">@style/Theme.BankingApp</item>
+    </style>
+</resources>

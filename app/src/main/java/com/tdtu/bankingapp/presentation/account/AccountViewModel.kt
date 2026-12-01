@@ -116,7 +116,11 @@ class AccountViewModel @Inject constructor(
                         ) { arrays ->
                             arrays.asList()
                                 .flatten()
-                                .distinctBy { it.txId }
+                                .distinctBy { tx ->
+                                    val id = tx.txId
+                                    if (!id.isNullOrBlank()) id
+                                    else "${tx.timestamp.seconds}_${tx.fromAccountId}_${tx.toAccountId}_${tx.amount}_${tx.type}"
+                                }
                                 .sortedByDescending { it.timestamp }
                         }
                     }

@@ -2,6 +2,7 @@ package com.tdtu.bankingapp.data.repository
 
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.QuerySnapshot
 import com.tdtu.bankingapp.data.model.Account
 import com.tdtu.bankingapp.data.model.AccountType
 import com.tdtu.bankingapp.data.model.Beneficiary
@@ -246,13 +247,31 @@ class AccountRepositoryImpl @Inject constructor(
         awaitClose { listener.remove() }
     }
 
+    private fun QuerySnapshot?.toTransactionsSafe(): List<Transaction> {
+        if (this == null) return emptyList()
+        return documents.mapNotNull { doc ->
+            try {
+                doc.toObject(Transaction::class.java)?.apply {
+                    if (txId.isNullOrBlank()) txId = doc.id
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun Transaction.dedupKey(): String {
+        val id = txId
+        return if (!id.isNullOrBlank()) id
+        else "${timestamp.seconds}_${fromAccountId}_${toAccountId}_${amount}_${type}"
+    }
+
     override suspend fun getTransactionHistory(accountId: String): Result<List<Transaction>> {
         return try {
             val sent = transactionsCol.whereEqualTo("fromAccountId", accountId).get().await()
             val received = transactionsCol.whereEqualTo("toAccountId", accountId).get().await()
-            val all = (sent.toObjects(Transaction::class.java) +
-                    received.toObjects(Transaction::class.java))
-                .distinctBy { it.txId }
+            val all = (sent.toTransactionsSafe() + received.toTransactionsSafe())
+                .distinctBy { it.dedupKey() }
                 .sortedByDescending { it.timestamp }
             Result.Success(all)
         } catch (e: Exception) { Result.Error(e) }
@@ -264,7 +283,7 @@ class AccountRepositoryImpl @Inject constructor(
 
         fun emitMerged() {
             val merged = (sentList + receivedList)
-                .distinctBy { it.txId }
+                .distinctBy { it.dedupKey() }
                 .sortedByDescending { it.timestamp }
             trySend(merged)
         }
@@ -272,14 +291,18 @@ class AccountRepositoryImpl @Inject constructor(
         val sentListener = transactionsCol
             .whereEqualTo("fromAccountId", accountId)
             .addSnapshotListener { snap, _ ->
-                sentList = snap?.toObjects(Transaction::class.java) ?: emptyList()
-                emitMerged()
+                if (snap != null) {
+                    sentList = snap.toTransactionsSafe()
+                    emitMerged()
+                }
             }
         val receivedListener = transactionsCol
             .whereEqualTo("toAccountId", accountId)
             .addSnapshotListener { snap, _ ->
-                receivedList = snap?.toObjects(Transaction::class.java) ?: emptyList()
-                emitMerged()
+                if (snap != null) {
+                    receivedList = snap.toTransactionsSafe()
+                    emitMerged()
+                }
             }
         awaitClose {
             sentListener.remove()

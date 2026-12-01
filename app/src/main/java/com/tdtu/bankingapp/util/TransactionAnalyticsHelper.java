@@ -58,16 +58,66 @@ public final class TransactionAnalyticsHelper {
         private final double totalIncoming;
         private final double totalOutgoing;
         private final List<CategoryAmount> categoryTotals;
+        private final int transferOutCount;
+        private final double transferOutAmount;
+        private final int transferInCount;
+        private final double transferInAmount;
+        private final int depositCount;
+        private final double depositAmount;
+        private final int withdrawCount;
+        private final double withdrawAmount;
+        private final int billsTopupCount;
+        private final double billsTopupAmount;
 
         public SpendingStats(double totalIncoming, double totalOutgoing, @NonNull List<CategoryAmount> categoryTotals) {
+            this(totalIncoming, totalOutgoing, categoryTotals, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0);
+        }
+
+        public SpendingStats(
+                double totalIncoming,
+                double totalOutgoing,
+                @NonNull List<CategoryAmount> categoryTotals,
+                int transferOutCount,
+                double transferOutAmount,
+                int transferInCount,
+                double transferInAmount,
+                int depositCount,
+                double depositAmount,
+                int withdrawCount,
+                double withdrawAmount,
+                int billsTopupCount,
+                double billsTopupAmount
+        ) {
             this.totalIncoming = totalIncoming;
             this.totalOutgoing = totalOutgoing;
             this.categoryTotals = categoryTotals;
+            this.transferOutCount = transferOutCount;
+            this.transferOutAmount = transferOutAmount;
+            this.transferInCount = transferInCount;
+            this.transferInAmount = transferInAmount;
+            this.depositCount = depositCount;
+            this.depositAmount = depositAmount;
+            this.withdrawCount = withdrawCount;
+            this.withdrawAmount = withdrawAmount;
+            this.billsTopupCount = billsTopupCount;
+            this.billsTopupAmount = billsTopupAmount;
         }
 
         public double getTotalIncoming() { return totalIncoming; }
         public double getTotalOutgoing() { return totalOutgoing; }
         @NonNull public List<CategoryAmount> getCategoryTotals() { return categoryTotals; }
+        public int getTransferOutCount() { return transferOutCount; }
+        public double getTransferOutAmount() { return transferOutAmount; }
+        public int getTransferInCount() { return transferInCount; }
+        public double getTransferInAmount() { return transferInAmount; }
+        public int getTransferTotalCount() { return transferOutCount + transferInCount; }
+        public double getTransferTotalAmount() { return transferOutAmount + transferInAmount; }
+        public int getDepositCount() { return depositCount; }
+        public double getDepositAmount() { return depositAmount; }
+        public int getWithdrawCount() { return withdrawCount; }
+        public double getWithdrawAmount() { return withdrawAmount; }
+        public int getBillsTopupCount() { return billsTopupCount; }
+        public double getBillsTopupAmount() { return billsTopupAmount; }
     }
 
     public static final class OfficerTxSummary {
@@ -203,11 +253,23 @@ public final class TransactionAnalyticsHelper {
 
         double totalOutgoing = 0.0;
         double totalIncoming = 0.0;
+        int transferOutCount = 0;
+        double transferOutAmount = 0.0;
+        int transferInCount = 0;
+        double transferInAmount = 0.0;
+        int depositCount = 0;
+        double depositAmount = 0.0;
+        int withdrawCount = 0;
+        double withdrawAmount = 0.0;
+        int billsTopupCount = 0;
+        double billsTopupAmount = 0.0;
         Map<ExpenseCategory, Double> categorySums = new EnumMap<>(ExpenseCategory.class);
 
         for (Transaction tx : dedupMap.values()) {
+            if (tx.toStatus() == TransactionStatus.FAILED) continue;
             boolean isOutgoing = ownedAccountIds.contains(tx.getFromAccountId());
             boolean isIncoming = ownedAccountIds.contains(tx.getToAccountId());
+            TransactionType txType = tx.toType();
 
             if (isOutgoing) {
                 totalOutgoing += tx.getAmount();
@@ -217,6 +279,26 @@ public final class TransactionAnalyticsHelper {
             }
             if (isIncoming) {
                 totalIncoming += tx.getAmount();
+            }
+
+            if (txType == TransactionType.TRANSFER) {
+                if (isOutgoing) {
+                    transferOutCount++;
+                    transferOutAmount += tx.getAmount();
+                }
+                if (isIncoming) {
+                    transferInCount++;
+                    transferInAmount += tx.getAmount();
+                }
+            } else if (txType == TransactionType.DEPOSIT && isIncoming) {
+                depositCount++;
+                depositAmount += tx.getAmount();
+            } else if (txType == TransactionType.WITHDRAWAL && isOutgoing) {
+                withdrawCount++;
+                withdrawAmount += tx.getAmount();
+            } else if ((txType == TransactionType.BILL_PAYMENT || txType == TransactionType.PHONE_TOPUP) && isOutgoing) {
+                billsTopupCount++;
+                billsTopupAmount += tx.getAmount();
             }
         }
 
@@ -229,7 +311,21 @@ public final class TransactionAnalyticsHelper {
         }
         categoryTotals.sort((a, b) -> Double.compare(b.getAmount(), a.getAmount()));
 
-        return new SpendingStats(totalIncoming, totalOutgoing, categoryTotals);
+        return new SpendingStats(
+                totalIncoming,
+                totalOutgoing,
+                categoryTotals,
+                transferOutCount,
+                transferOutAmount,
+                transferInCount,
+                transferInAmount,
+                depositCount,
+                depositAmount,
+                withdrawCount,
+                withdrawAmount,
+                billsTopupCount,
+                billsTopupAmount
+        );
     }
 
     @NonNull

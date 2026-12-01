@@ -2,11 +2,17 @@ package com.tdtu.bankingapp.presentation.auth
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,6 +21,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -29,7 +38,10 @@ import com.tdtu.bankingapp.domain.repository.AuthRepository
 import com.tdtu.bankingapp.presentation.theme.BankBlue
 import com.tdtu.bankingapp.presentation.theme.BankBlueDark
 import com.tdtu.bankingapp.presentation.theme.BankGold
+import com.tdtu.bankingapp.presentation.theme.BankGreen
+import com.tdtu.bankingapp.presentation.theme.BankRed
 import com.tdtu.bankingapp.util.BiometricHelper
+import com.tdtu.bankingapp.util.FaceVectorHelper
 import com.tdtu.bankingapp.util.Result
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +65,12 @@ class SessionViewModel @Inject constructor(
     private val _state = MutableStateFlow<SessionState>(SessionState.Checking)
     val state: StateFlow<SessionState> = _state.asStateFlow()
 
+    private val _isVerifyingPassword = MutableStateFlow(false)
+    val isVerifyingPassword: StateFlow<Boolean> = _isVerifyingPassword.asStateFlow()
+
+    private val _passwordError = MutableStateFlow<String?>(null)
+    val passwordError: StateFlow<String?> = _passwordError.asStateFlow()
+
     init {
         verifySession()
     }
@@ -75,6 +93,27 @@ class SessionViewModel @Inject constructor(
         }
     }
 
+    fun unlockWithPassword(password: String, onSuccess: () -> Unit) {
+        if (password.isBlank()) {
+            _passwordError.value = "Vui lòng nhập mật khẩu"
+            return
+        }
+        viewModelScope.launch {
+            _isVerifyingPassword.value = true
+            _passwordError.value = null
+            when (val res = authRepository.verifyCurrentUserPassword(password)) {
+                is Result.Success -> onSuccess()
+                is Result.Error -> _passwordError.value = res.message
+                else -> {}
+            }
+            _isVerifyingPassword.value = false
+        }
+    }
+
+    fun clearPasswordError() {
+        _passwordError.value = null
+    }
+
     fun signOutAndGoToLogin() {
         viewModelScope.launch {
             authRepository.logout()
@@ -90,32 +129,103 @@ fun SessionCheckScreen(
     viewModel: SessionViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsState()
+    val isVerifyingPassword by viewModel.isVerifyingPassword.collectAsState()
+    val passwordError by viewModel.passwordError.collectAsState()
     val context = LocalContext.current
+
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showFaceUnlock by remember { mutableStateOf(false) }
+    var showPasswordDialog by remember { mutableStateOf(false) }
+    var passwordInput by remember { mutableStateOf("") }
+    var showPasswordPlain by remember { mutableStateOf(false) }
 
     LaunchedEffect(state) {
         when (val s = state) {
             is SessionState.Unauthenticated -> onGoToLogin()
             is SessionState.RequireUnlock -> {
-                val activity = context as? FragmentActivity
-                if (activity != null && s.user.isFingerprintEnabled &&
-                    BiometricHelper.isFingerprintHardwareAvailable(context)
-                ) {
-                    BiometricHelper.authenticateFingerprint(
-                        activity,
-                        "Mở khóa bằng Vân tay",
-                        "Xin chào ${s.user.fullName}, quét vân tay đã đăng ký để tiếp tục",
-                        "Dùng mật khẩu",
-                        { onUnlocked(s.user.toRole() == UserRole.OFFICER) },
-                        { err -> errorMsg = err }
-                    )
-                } else if (!s.user.isFingerprintEnabled) {
-                    // User has not registered fingerprint quick-unlock yet
+                val hasDeepFace = s.user.isEkycVerified && FaceVectorHelper.hasDeepProfile(s.user.faceVector)
+                // If neither fingerprint nor Deep AI face biometric is enabled, proceed directly
+                if (!s.user.isFingerprintEnabled && !hasDeepFace) {
                     onUnlocked(s.user.toRole() == UserRole.OFFICER)
                 }
             }
             else -> {}
         }
+    }
+
+    val currentUser = (state as? SessionState.RequireUnlock)?.user
+    if (showFaceUnlock && currentUser != null) {
+        FaceVerifyDialog(
+            enrolledVector = currentUser.faceVector,
+            expectedCustomerName = currentUser.fullName,
+            onVerified = {
+                showFaceUnlock = false
+                onUnlocked(currentUser.toRole() == UserRole.OFFICER)
+            },
+            onDismiss = { showFaceUnlock = false }
+        )
+    }
+
+    if (showPasswordDialog && currentUser != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isVerifyingPassword) showPasswordDialog = false },
+            title = { Text("Mở khóa bằng Mật khẩu", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Tài khoản: ${currentUser.email}",
+                        fontSize = 12.sp,
+                        color = BankBlue
+                    )
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = {
+                            passwordInput = it
+                            viewModel.clearPasswordError()
+                        },
+                        label = { Text("Nhập mật khẩu") },
+                        singleLine = true,
+                        visualTransformation = if (showPasswordPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPasswordPlain = !showPasswordPlain }) {
+                                Icon(
+                                    if (showPasswordPlain) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    null
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    passwordError?.let {
+                        Text(it, color = BankRed, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isVerifyingPassword && passwordInput.isNotBlank(),
+                    onClick = {
+                        viewModel.unlockWithPassword(passwordInput) {
+                            showPasswordDialog = false
+                            onUnlocked(currentUser.toRole() == UserRole.OFFICER)
+                        }
+                    }
+                ) {
+                    if (isVerifyingPassword) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        Text("Đăng nhập vào app")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isVerifyingPassword,
+                    onClick = { showPasswordDialog = false }
+                ) { Text("Hủy") }
+            }
+        )
     }
 
     Box(
@@ -138,66 +248,133 @@ fun SessionCheckScreen(
                 }
             }
             is SessionState.RequireUnlock -> {
+                val hasFace12 = s.user.isEkycVerified && FaceVectorHelper.hasDeepProfile(s.user.faceVector)
+                val fpHardwareOk = BiometricHelper.isFingerprintHardwareAvailable(context)
+
                 Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Icon(
-                        if (s.user.isFingerprintEnabled) Icons.Default.Fingerprint else Icons.Default.Lock,
+                        when {
+                            hasFace12 -> Icons.Default.Face
+                            s.user.isFingerprintEnabled -> Icons.Default.Fingerprint
+                            else -> Icons.Default.Lock
+                        },
                         null, tint = BankGold, modifier = Modifier.size(64.dp)
                     )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(14.dp))
                     Text(
                         "Xin chào, ${s.user.fullName}",
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = Color.White,
+                        textAlign = TextAlign.Center
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        if (s.user.isFingerprintEnabled) {
-                            "Xác thực Vân tay đã đăng ký hoặc đăng nhập lại để mở khóa TDTU Banking."
-                        } else {
-                            "Bạn có thể đăng ký mở khóa bằng Vân tay trong mục Hồ sơ."
-                        },
-                        fontSize = 14.sp,
-                        color = Color.White.copy(0.75f),
+                        "Chọn phương thức bạn muốn để mở khóa TDTU Banking\n(không bắt buộc chỉ dùng vân tay — có thể dùng Khuôn mặt hoặc Mật khẩu).",
+                        fontSize = 13.sp,
+                        color = Color.White.copy(0.78f),
                         textAlign = TextAlign.Center
                     )
 
                     errorMsg?.let {
                         Spacer(Modifier.height(12.dp))
-                        Text(it, color = Color(0xFFFF8A80), fontSize = 13.sp, textAlign = TextAlign.Center)
+                        Surface(
+                            color = Color(0xCC7F1D1D),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                it,
+                                color = Color(0xFFFCA5A5),
+                                fontSize = 12.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
                     }
 
-                    Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.height(24.dp))
 
-                    if (s.user.isFingerprintEnabled && BiometricHelper.isFingerprintHardwareAvailable(context)) {
+                    if (hasFace12) {
                         Button(
                             onClick = {
+                                errorMsg = null
+                                showFaceUnlock = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = BankGreen),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(50.dp)
+                        ) {
+                            Icon(Icons.Default.Face, null, tint = Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Quét khuôn mặt để mở khóa", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+
+                    if (s.user.isFingerprintEnabled && fpHardwareOk) {
+                        Button(
+                            onClick = {
+                                errorMsg = null
                                 val activity = context as? FragmentActivity ?: return@Button
-                                BiometricHelper.authenticateFingerprint(
+                                BiometricHelper.authenticateUserFingerprint(
                                     activity,
+                                    s.user.uid,
+                                    s.user.fingerprintPublicKey,
                                     "Mở khóa bằng Vân tay",
-                                    "Quét vân tay đã đăng ký",
+                                    "Quét đúng vân tay đã đăng ký hoặc bấm Dùng mật khẩu",
                                     "Dùng mật khẩu",
                                     { onUnlocked(s.user.toRole() == UserRole.OFFICER) },
-                                    { err -> errorMsg = err }
+                                    { err ->
+                                        if (err.contains("mật khẩu", ignoreCase = true) ||
+                                            err.contains("hủy", ignoreCase = true) ||
+                                            err.contains("cancel", ignoreCase = true)
+                                        ) {
+                                            errorMsg = null
+                                            passwordInput = ""
+                                            viewModel.clearPasswordError()
+                                            showPasswordDialog = true
+                                        } else {
+                                            errorMsg = err
+                                        }
+                                    }
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = BankGold),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().height(50.dp)
                         ) {
-                            Icon(Icons.Default.Fingerprint, null, tint = BankBlue)
+                            Icon(Icons.Default.Fingerprint, null, tint = BankBlueDark)
                             Spacer(Modifier.width(8.dp))
-                            Text("Mở khóa bằng Vân tay", color = BankBlue, fontWeight = FontWeight.Bold)
+                            Text("Mở khóa bằng Vân tay", color = BankBlueDark, fontWeight = FontWeight.Bold)
                         }
-                        Spacer(Modifier.height(12.dp))
-                    } else if (BiometricHelper.canAuthenticate(context)) {
-                        Button(
+                        Spacer(Modifier.height(10.dp))
+                    }
+
+                    Button(
+                        onClick = {
+                            errorMsg = null
+                            passwordInput = ""
+                            viewModel.clearPasswordError()
+                            showPasswordDialog = true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp)
+                    ) {
+                        Icon(Icons.Default.Lock, null, tint = BankBlue)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Đăng nhập / Mở khóa bằng Mật khẩu", color = BankBlue, fontWeight = FontWeight.Bold)
+                    }
+
+                    if (BiometricHelper.canAuthenticate(context) && !s.user.isFingerprintEnabled) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
                             onClick = {
-                                val activity = context as? FragmentActivity ?: return@Button
+                                val activity = context as? FragmentActivity ?: return@OutlinedButton
                                 BiometricHelper.authenticate(
                                     activity,
                                     "Mở khóa TDTU Banking",
@@ -206,23 +383,18 @@ fun SessionCheckScreen(
                                     { err -> errorMsg = err }
                                 )
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = BankGold),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(50.dp)
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
                         ) {
-                            Icon(Icons.Default.Lock, null, tint = BankBlue)
+                            Icon(Icons.Default.Lock, null, tint = Color.White)
                             Spacer(Modifier.width(8.dp))
-                            Text("Mở khóa bằng mật khẩu thiết bị", color = BankBlue, fontWeight = FontWeight.Bold)
+                            Text("Mở khóa bằng PIN / Khóa thiết bị", color = Color.White)
                         }
-                        Spacer(Modifier.height(12.dp))
                     }
 
-                    OutlinedButton(
-                        onClick = { viewModel.signOutAndGoToLogin() },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(50.dp)
-                    ) {
-                        Text("Đăng nhập bằng mật khẩu", color = Color.White)
+                    Spacer(Modifier.height(12.dp))
+                    TextButton(onClick = { viewModel.signOutAndGoToLogin() }) {
+                        Text("Chuyển / Đăng nhập tài khoản khác", color = Color.White.copy(0.8f))
                     }
                 }
             }

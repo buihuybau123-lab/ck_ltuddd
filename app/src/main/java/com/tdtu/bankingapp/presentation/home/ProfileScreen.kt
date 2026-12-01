@@ -32,6 +32,7 @@ import androidx.lifecycle.viewModelScope
 import coil.compose.AsyncImage
 import com.tdtu.bankingapp.data.model.User
 import com.tdtu.bankingapp.domain.repository.AuthRepository
+import com.tdtu.bankingapp.presentation.auth.FaceVerifyDialog
 import com.tdtu.bankingapp.presentation.auth.StrongPasswordMeter
 import com.tdtu.bankingapp.presentation.theme.*
 import com.tdtu.bankingapp.util.*
@@ -112,14 +113,17 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun setFingerprintEnabled(user: User, enabled: Boolean) {
+    fun setFingerprintEnabled(user: User, enabled: Boolean, publicKeyBase64: String = "") {
         viewModelScope.launch {
             _isSaving.value = true
             _errorMessage.value = null
-            when (val res = authRepository.updateFingerprintRegistration(user.uid, enabled)) {
+            if (!enabled) {
+                BiometricHelper.clearLocalFingerprintKey(user.uid)
+            }
+            when (val res = authRepository.updateFingerprintRegistration(user.uid, enabled, publicKeyBase64)) {
                 is Result.Success -> {
                     val msg = if (enabled) {
-                        "Đã đăng ký Vân tay mở khóa ứng dụng thành công!"
+                        "Đã đăng ký Vân tay mã hóa Keystore theo tài khoản!"
                     } else {
                         "Đã hủy liên kết mở khóa bằng Vân tay."
                     }
@@ -160,6 +164,11 @@ class ProfileViewModel @Inject constructor(
 
     fun setError(msg: String) { _errorMessage.value = msg }
 
+    fun setStatusMessageForTest(msg: String) {
+        _errorMessage.value = null
+        _statusMessage.value = msg
+    }
+
     fun clearMessages() {
         _statusMessage.value = null
         _errorMessage.value = null
@@ -187,6 +196,19 @@ fun ProfileScreen(
 
     var showPinDialog by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
+    var showFaceTestDialog by remember { mutableStateOf(false) }
+
+    if (showFaceTestDialog && user != null) {
+        FaceVerifyDialog(
+            enrolledVector = user?.faceVector ?: emptyList(),
+            expectedCustomerName = user?.fullName,
+            onVerified = {
+                showFaceTestDialog = false
+                viewModel.setStatusMessageForTest("Xác thực khuôn mặt thành công! Hồ sơ eKYC đang hoạt động tốt.")
+            },
+            onDismiss = { showFaceTestDialog = false }
+        )
+    }
 
     if (showPinDialog && user != null) {
         var newPin by remember { mutableStateOf("") }
@@ -331,7 +353,9 @@ fun ProfileScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val hasFullFaceBio = user?.isEkycVerified == true && user?.faceVector?.isNotEmpty() == true
+            val vecSize = user?.faceVector?.size ?: 0
+            val hasFullFaceBio = user?.isEkycVerified == true && vecSize >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
+            val hasLegacyFaceBio = user?.isEkycVerified == true && vecSize in 1 until DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
             val decodedFaceBmp = remember(user?.faceImageUrl) {
                 FaceVectorHelper.decodeDataUriBitmap(user?.faceImageUrl)
             }
@@ -379,7 +403,8 @@ fun ProfileScreen(
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 when {
-                                    hasFullFaceBio -> "eKYC đã lưu (${user?.faceVector?.size ?: 0} điểm mặt)"
+                                    hasFullFaceBio -> "Deep AI eKYC ($vecSize chiều MobileFaceNet)"
+                                    hasLegacyFaceBio -> "eKYC cũ ($vecSize chiều) — cần nâng cấp Deep AI"
                                     user?.isEkycVerified == true -> "Thiếu dữ liệu khuôn mặt — cần chụp lại"
                                     else -> "Chưa xác thực khuôn mặt eKYC"
                                 },
@@ -389,8 +414,15 @@ fun ProfileScreen(
                             )
                         }
                     }
-                    TextButton(onClick = onNavigateToEkyc) {
-                        Text(if (hasFullFaceBio) "Cập nhật" else "Xác thực")
+                    Column(horizontalAlignment = Alignment.End) {
+                        TextButton(onClick = onNavigateToEkyc) {
+                            Text(if (hasFullFaceBio) "Cập nhật" else "Quét eKYC")
+                        }
+                        if (hasFullFaceBio) {
+                            TextButton(onClick = { showFaceTestDialog = true }) {
+                                Text("Quét thử", color = BankGreen, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }
@@ -468,12 +500,10 @@ fun ProfileScreen(
                                         viewModel.setError("Không thể mở cảm biến sinh trắc học")
                                         return@OutlinedButton
                                     }
-                                    BiometricHelper.authenticateFingerprint(
+                                    BiometricHelper.registerUserFingerprintKey(
                                         activity,
-                                        "Đăng ký Vân tay TDTU Banking",
-                                        "Chạm vào cảm biến vân tay để kích hoạt mở khóa ứng dụng",
-                                        "Hủy",
-                                        { viewModel.setFingerprintEnabled(u, true) },
+                                        u.uid,
+                                        { pubKeyBase64 -> viewModel.setFingerprintEnabled(u, true, pubKeyBase64) },
                                         { err -> viewModel.setError(err) }
                                     )
                                 }

@@ -254,7 +254,7 @@ fun HomeScreen(
                                 .fillMaxWidth()
                                 .background(Brush.verticalGradient(listOf(BankBlueDark, BankBlue, BankBlueLight)))
                                 .statusBarsPadding()
-                                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 58.dp)
+                                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 86.dp)
                         ) {
                             Column {
                                 Row(
@@ -343,14 +343,16 @@ fun HomeScreen(
                                 )
 
                                 Spacer(Modifier.height(8.dp))
-                                val hasFullEkyc = user?.isEkycVerified == true && user?.faceVector?.isNotEmpty() == true
+                                val vecSize = user?.faceVector?.size ?: 0
+                                val hasFullEkyc = user?.isEkycVerified == true && vecSize >= 204
+                                val hasLegacyEkyc = user?.isEkycVerified == true && vecSize in 1..203
                                 Surface(
-                                    color = if (hasFullEkyc) BankGreen.copy(0.2f) else BankGold.copy(0.2f),
+                                    color = if (hasFullEkyc) BankGreen.copy(0.22f) else BankGold.copy(0.22f),
                                     shape = RoundedCornerShape(20.dp),
                                     modifier = Modifier.clickable { onNavigateToProfile() }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
@@ -361,11 +363,13 @@ fun HomeScreen(
                                         )
                                         Spacer(Modifier.width(5.dp))
                                         Text(
-                                            if (hasFullEkyc) {
-                                                val fpTag = if (user?.isFingerprintEnabled == true) " • Vân tay" else ""
-                                                "eKYC khuôn mặt$fpTag • Bảo mật 2FA"
-                                            } else {
-                                                "Chưa hoàn tất eKYC khuôn mặt — Nhấn để xác thực"
+                                            when {
+                                                hasFullEkyc -> {
+                                                    val fpTag = if (user?.isFingerprintEnabled == true) " • Vân tay" else ""
+                                                    "Deep AI eKYC$fpTag • Bảo mật 2FA"
+                                                }
+                                                hasLegacyEkyc -> "eKYC cũ ($vecSize chiều) — Nhấn nâng cấp Deep AI"
+                                                else -> "Chưa hoàn tất eKYC khuôn mặt — Nhấn để xác thực"
                                             },
                                             fontSize = 11.sp,
                                             color = if (hasFullEkyc) Color(0xFFA7F3D0) else BankGold
@@ -374,7 +378,7 @@ fun HomeScreen(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(46.dp))
+                        Spacer(Modifier.height(58.dp))
                     }
 
                     // Overlapping Quick Actions Card

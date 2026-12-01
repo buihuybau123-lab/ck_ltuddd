@@ -20,6 +20,7 @@ import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.ExpenseCategory;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.OfficerBankStats;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.SpendingStats;
 import org.junit.Test;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -77,14 +78,30 @@ public class BankingLogicTest {
 
     @Test
     public void faceVectorCosineSimilarityDetectsSameVsDifferentAndRejectsEmpty() {
-        List<Double> v1 = Arrays.asList(0.55, 0.72, 1.15, 0.62, 0.78, 0.77);
-        List<Double> vSame = Arrays.asList(0.56, 0.71, 1.16, 0.61, 0.79, 0.76);
-        List<Double> vDiff = Arrays.asList(0.95, 0.35, 1.85, 0.25, 1.30, 0.40);
+        List<Double> enrolledGeo = Arrays.asList(0.01, 0.42, 0.00, 0.78, 0.72, 0.36, 0.80, 0.81, 2.05, 1.24, 0.92, 1.32);
+        List<Double> enrolled = new ArrayList<>(enrolledGeo);
+        List<Double> samePerson = new ArrayList<>(Arrays.asList(0.02, 0.43, -0.01, 0.79, 0.73, 0.35, 0.81, 0.79, 2.08, 1.26, 0.93, 1.30));
+        // Lookalike: identical 12-D geometry, completely different 192-D deep neural embedding
+        List<Double> lookalikeDiffPerson = new ArrayList<>(enrolledGeo);
 
-        assertTrue(FaceVectorHelper.isFaceMatch(v1, vSame));
-        assertFalse(FaceVectorHelper.isFaceMatch(v1, vDiff));
-        assertFalse(FaceVectorHelper.isFaceMatch(Collections.emptyList(), vSame));
-        assertFalse(FaceVectorHelper.isFaceMatch(v1, Collections.emptyList()));
+        for (int i = 0; i < 192; i++) {
+            double base = Math.sin(i * 0.37 + 0.5);
+            double jitter = base + 0.04 * Math.cos(i * 1.1);
+            double imposter = Math.cos(i * 1.73 - 0.9);
+            enrolled.add(base);
+            samePerson.add(jitter);
+            lookalikeDiffPerson.add(imposter);
+        }
+
+        assertTrue(FaceVectorHelper.hasDeepProfile(enrolled));
+        assertFalse(FaceVectorHelper.hasDeepProfile(enrolledGeo));
+        assertTrue(FaceVectorHelper.isFaceMatch(enrolled, samePerson));
+        assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, samePerson) >= 85);
+        assertFalse(FaceVectorHelper.isFaceMatch(enrolled, lookalikeDiffPerson));
+        assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, lookalikeDiffPerson) < 45);
+        assertFalse(FaceVectorHelper.isFaceMatch(enrolledGeo, enrolledGeo));
+        assertFalse(FaceVectorHelper.isFaceMatch(Collections.emptyList(), samePerson));
+        assertFalse(FaceVectorHelper.isFaceMatch(enrolled, Collections.emptyList()));
     }
 
     @Test
@@ -161,6 +178,7 @@ public class BankingLogicTest {
         t1.setToAccountId("acc-1");
         t1.setAmount(5_000_000.0);
         t1.setType(TransactionType.DEPOSIT.name());
+        t1.setStatus(TransactionStatus.SUCCESS.name());
 
         Transaction t2 = new Transaction();
         t2.setTxId("2");
@@ -168,6 +186,7 @@ public class BankingLogicTest {
         t2.setToAccountId("ext");
         t2.setAmount(1_200_000.0);
         t2.setType(TransactionType.TRANSFER.name());
+        t2.setStatus(TransactionStatus.SUCCESS.name());
 
         Transaction t3 = new Transaction();
         t3.setTxId("3");
@@ -176,19 +195,47 @@ public class BankingLogicTest {
         t3.setToBankName("EVN TP.HCM");
         t3.setAmount(300_000.0);
         t3.setType(TransactionType.BILL_PAYMENT.name());
+        t3.setStatus(TransactionStatus.SUCCESS.name());
+
+        Transaction t4 = new Transaction();
+        t4.setTxId("");
+        t4.setFromAccountId("ext-sender");
+        t4.setToAccountId("acc-2");
+        t4.setAmount(800_000.0);
+        t4.setType("transfer");
+        t4.setStatus(TransactionStatus.SUCCESS.name());
+
+        Transaction tFailed = new Transaction();
+        tFailed.setTxId("5");
+        tFailed.setFromAccountId("acc-1");
+        tFailed.setToAccountId("ext");
+        tFailed.setAmount(9_999_000.0);
+        tFailed.setType(TransactionType.TRANSFER.name());
+        tFailed.setStatus(TransactionStatus.FAILED.name());
 
         Transaction t2Dup = new Transaction(t2);
 
         SpendingStats stats = TransactionAnalyticsHelper.computeSpendingStats(
-                Arrays.asList(t1, t2, t3, t2Dup), owned
+                Arrays.asList(t1, t2, t3, t4, tFailed, t2Dup), owned
         );
-        assertEquals(5_000_000.0, stats.getTotalIncoming(), 0.01);
+        assertEquals(5_800_000.0, stats.getTotalIncoming(), 0.01);
         assertEquals(1_500_000.0, stats.getTotalOutgoing(), 0.01);
         assertEquals(2, stats.getCategoryTotals().size());
         assertEquals(ExpenseCategory.TRANSFER, stats.getCategoryTotals().get(0).getCategory());
         assertEquals(1_200_000.0, stats.getCategoryTotals().get(0).getAmount(), 0.01);
         assertEquals(ExpenseCategory.BILLS_TOPUP, stats.getCategoryTotals().get(1).getCategory());
         assertEquals(300_000.0, stats.getCategoryTotals().get(1).getAmount(), 0.01);
+
+        assertEquals(1, stats.getTransferOutCount());
+        assertEquals(1_200_000.0, stats.getTransferOutAmount(), 0.01);
+        assertEquals(1, stats.getTransferInCount());
+        assertEquals(800_000.0, stats.getTransferInAmount(), 0.01);
+        assertEquals(2, stats.getTransferTotalCount());
+        assertEquals(2_000_000.0, stats.getTransferTotalAmount(), 0.01);
+        assertEquals(1, stats.getDepositCount());
+        assertEquals(5_000_000.0, stats.getDepositAmount(), 0.01);
+        assertEquals(1, stats.getBillsTopupCount());
+        assertEquals(300_000.0, stats.getBillsTopupAmount(), 0.01);
     }
 
     @Test

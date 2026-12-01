@@ -21,6 +21,7 @@ public class User {
     private List<Double> faceVector = new ArrayList<>();
     private boolean fingerprintEnabled = false;
     private long fingerprintRegisteredAt = 0L;
+    private String fingerprintPublicKey = "";
     private Timestamp createdAt = Timestamp.now();
 
     public User() {
@@ -41,6 +42,7 @@ public class User {
         this.faceVector = other.faceVector != null ? new ArrayList<>(other.faceVector) : new ArrayList<>();
         this.fingerprintEnabled = other.fingerprintEnabled;
         this.fingerprintRegisteredAt = other.fingerprintRegisteredAt;
+        this.fingerprintPublicKey = other.fingerprintPublicKey;
         this.createdAt = other.createdAt != null ? other.createdAt : Timestamp.now();
     }
 
@@ -101,6 +103,11 @@ public class User {
     public long getFingerprintRegisteredAt() { return fingerprintRegisteredAt; }
     public void setFingerprintRegisteredAt(long fingerprintRegisteredAt) {
         this.fingerprintRegisteredAt = fingerprintRegisteredAt;
+    }
+
+    public String getFingerprintPublicKey() { return fingerprintPublicKey; }
+    public void setFingerprintPublicKey(String fingerprintPublicKey) {
+        this.fingerprintPublicKey = fingerprintPublicKey != null ? fingerprintPublicKey : "";
     }
 
     public Timestamp getCreatedAt() { return createdAt; }

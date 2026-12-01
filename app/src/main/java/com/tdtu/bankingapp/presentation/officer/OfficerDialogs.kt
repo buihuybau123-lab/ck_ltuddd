@@ -39,6 +39,7 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.tdtu.bankingapp.data.model.Account
 import com.tdtu.bankingapp.data.model.AccountType
 import com.tdtu.bankingapp.data.model.User
+import com.tdtu.bankingapp.presentation.auth.FaceEnrollmentCameraPanel
 import com.tdtu.bankingapp.presentation.auth.FaceVerifyDialog
 import com.tdtu.bankingapp.presentation.theme.*
 import com.tdtu.bankingapp.util.*
@@ -84,7 +85,8 @@ fun OfficerCustomerVerifyDialog(
     var showFaceVerify by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    val hasFullEkyc = customer.isEkycVerified && customer.faceVector.isNotEmpty()
+    val hasFullEkyc = customer.isEkycVerified &&
+        customer.faceVector.size >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
 
     LaunchedEffect(otpExpiresAt) {
         if (otpExpiresAt <= 0L) return@LaunchedEffect
@@ -241,7 +243,7 @@ fun OfficerCustomerVerifyDialog(
                                 )
                                 !hasFullEkyc -> {
                                     Text(
-                                        "Khách hàng chưa lưu dữ liệu khuôn mặt eKYC. Cần hỗ trợ quét & lưu khuôn mặt eKYC trước khi thực hiện thao tác này.",
+                                        "Khách hàng chưa có dữ liệu khuôn mặt Deep AI eKYC (204 chiều). Cần hỗ trợ quét & lưu eKYC trước khi thực hiện thao tác này.",
                                         fontSize = 11.sp, color = BankRed
                                     )
                                     OutlinedButton(
@@ -618,82 +620,9 @@ fun OfficerEkycSupportDialog(
     onDismiss: () -> Unit,
     onUploadBiometric: (imageBytes: ByteArray, faceVector: List<Double>) -> Unit
 ) {
-    val context = LocalContext.current
     var capturedBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var capturedBmp by remember { mutableStateOf<Bitmap?>(null) }
     var extractedVector by remember { mutableStateOf<List<Double>>(emptyList()) }
-    var faceDetected by remember { mutableStateOf<Boolean?>(null) }
-    var isAnalyzing by remember { mutableStateOf(false) }
-    var analysisError by remember { mutableStateOf<String?>(null) }
-    var tempFile by remember { mutableStateOf<File?>(null) }
-    var hasCameraPerm by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-
-    val faceDetector = remember {
-        val opts = FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-            .build()
-        FaceDetection.getClient(opts)
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { faceDetector.close() }
-    }
-
-    val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted -> hasCameraPerm = granted }
-
-    val cameraLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.TakePicture()
-    ) { success ->
-        if (success) {
-            tempFile?.let { file ->
-                val bmp = FaceVectorHelper.decodeAndNormalizePhoto(file)
-                if (bmp == null) {
-                    faceDetected = false
-                    analysisError = "Không đọc được ảnh chụp. Vui lòng chụp lại."
-                    return@let
-                }
-                capturedBmp = bmp
-                capturedBytes = FaceVectorHelper.bitmapToJpegBytes(bmp, 85)
-                isAnalyzing = true
-                faceDetected = null
-                analysisError = null
-                faceDetector.process(InputImage.fromBitmap(bmp, 0))
-                    .addOnSuccessListener { faces ->
-                        isAnalyzing = false
-                        val first = faces.firstOrNull()
-                        if (first == null) {
-                            faceDetected = false
-                            extractedVector = emptyList()
-                            analysisError = "Không phát hiện khuôn mặt. Vui lòng chụp thẳng mặt đủ sáng."
-                        } else {
-                            val vec = FaceVectorHelper.extractFaceVector(first)
-                            if (vec.isEmpty()) {
-                                faceDetected = false
-                                extractedVector = emptyList()
-                                analysisError = "Chưa nhận diện đủ mắt/mũi/miệng — hãy chụp lại thẳng mặt!"
-                            } else {
-                                faceDetected = true
-                                extractedVector = vec
-                            }
-                        }
-                    }
-                    .addOnFailureListener {
-                        isAnalyzing = false
-                        faceDetected = false
-                        extractedVector = emptyList()
-                        analysisError = "Lỗi phân tích ảnh khuôn mặt. Vui lòng chụp lại."
-                    }
-            }
-        }
-    }
+    var isCaptureValid by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -705,69 +634,21 @@ fun OfficerEkycSupportDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(160.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFFF1F5F9))
-                        .border(
-                            3.dp,
-                            when (faceDetected) {
-                                true -> BankGreen
-                                false -> BankRed
-                                null -> BankBlue
-                            },
-                            CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    capturedBmp?.let { bmp ->
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "eKYC Face",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().clip(CircleShape)
-                        )
-                    } ?: Icon(Icons.Default.Face, null, Modifier.size(64.dp), tint = BankTextMuted)
-                }
-
-                when {
-                    isAnalyzing -> Text("Đang trích xuất đặc trưng ML Kit...", fontSize = 12.sp, color = BankBlue)
-                    faceDetected == true && extractedVector.isNotEmpty() -> Text(
-                        "Nhận diện khuôn mặt hợp lệ (${extractedVector.size} đặc trưng)",
-                        fontSize = 12.sp, color = BankGreen, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center
-                    )
-                    analysisError != null -> Text(
-                        analysisError!!,
-                        fontSize = 12.sp, color = BankRed, textAlign = TextAlign.Center
-                    )
-                    else -> Text(
-                        "Chụp ảnh khuôn mặt khách hàng tại quầy để lưu hồ sơ eKYC và cho phép xác thực giao dịch >= 5 triệu ₫.",
-                        fontSize = 12.sp, color = BankTextMuted, textAlign = TextAlign.Center
-                    )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        if (!hasCameraPerm) {
-                            permLauncher.launch(Manifest.permission.CAMERA)
-                            return@OutlinedButton
-                        }
-                        val file = File(context.cacheDir, "officer_ekyc_${customer.uid}_${System.currentTimeMillis()}.jpg")
-                        tempFile = file
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                        cameraLauncher.launch(uri)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.CameraAlt, null, Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (hasCameraPerm) "Chụp ảnh khuôn mặt KH" else "Cấp quyền Camera")
-                }
+                FaceEnrollmentCameraPanel(
+                    previewSize = 175.dp,
+                    darkSurface = false,
+                    onResultChanged = { bytes, vec, valid ->
+                        capturedBytes = bytes
+                        extractedVector = vec
+                        isCaptureValid = valid
+                    }
+                )
             }
         },
         confirmButton = {
@@ -776,7 +657,8 @@ fun OfficerEkycSupportDialog(
                     val bytes = capturedBytes ?: return@Button
                     onUploadBiometric(bytes, extractedVector)
                 },
-                enabled = capturedBytes != null && faceDetected == true && extractedVector.isNotEmpty() && !isAnalyzing && !isUploading
+                enabled = capturedBytes != null && isCaptureValid &&
+                    extractedVector.size >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE && !isUploading
             ) {
                 if (isUploading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 else Text("Lưu hồ sơ eKYC")

@@ -14,6 +14,7 @@ import com.tdtu.bankingapp.data.model.User
 import com.tdtu.bankingapp.data.model.UserRole
 import java.util.UUID
 import com.tdtu.bankingapp.domain.repository.AuthRepository
+import com.tdtu.bankingapp.util.FaceVectorHelper
 import com.tdtu.bankingapp.util.Result
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -139,9 +140,9 @@ class AuthRepositoryImpl @Inject constructor(
             } catch (_: Exception) {
                 val bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
                     ?: throw Exception("Không thể đọc ảnh khuôn mặt")
-                val scaled = Bitmap.createScaledBitmap(bitmap, 200, 200, true)
+                val cropped = FaceVectorHelper.centerCropSquare(bitmap, 240)
                 val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
+                cropped.compress(Bitmap.CompressFormat.JPEG, 78, out)
                 val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                 "data:image/jpeg;base64,$base64"
             }
@@ -173,12 +174,14 @@ class AuthRepositoryImpl @Inject constructor(
 
     override suspend fun updateFingerprintRegistration(
         uid: String,
-        enabled: Boolean
+        enabled: Boolean,
+        publicKeyBase64: String
     ): Result<Unit> {
         return try {
             val updates = mapOf<String, Any>(
                 "fingerprintEnabled" to enabled,
-                "fingerprintRegisteredAt" to if (enabled) System.currentTimeMillis() else 0L
+                "fingerprintRegisteredAt" to if (enabled) System.currentTimeMillis() else 0L,
+                "fingerprintPublicKey" to if (enabled) publicKeyBase64 else ""
             )
             usersCollection.document(uid).set(updates, SetOptions.merge()).await()
             Result.Success(Unit)
@@ -202,6 +205,20 @@ class AuthRepositoryImpl @Inject constructor(
             Result.Success(Unit)
         } catch (e: Exception) {
             Result.Error(e)
+        }
+    }
+
+    override suspend fun verifyCurrentUserPassword(password: String): Result<Unit> {
+        return try {
+            val currentUser = auth.currentUser
+                ?: return Result.Error(Exception("Phiên đăng nhập đã hết hạn"))
+            val email = currentUser.email
+                ?: return Result.Error(Exception("Không tìm thấy email tài khoản"))
+            val credential = EmailAuthProvider.getCredential(email, password)
+            currentUser.reauthenticate(credential).await()
+            Result.Success(Unit)
+        } catch (e: Exception) {
+            Result.Error(Exception("Mật khẩu không đúng hoặc không thể xác thực: ${e.message}"))
         }
     }
 

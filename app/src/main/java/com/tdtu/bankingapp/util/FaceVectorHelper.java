@@ -4,6 +4,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.graphics.PointF;
+import android.graphics.Rect;
 import android.media.ExifInterface;
 import android.util.Base64;
 import androidx.annotation.NonNull;
@@ -17,13 +18,24 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Facial biometric geometry extraction, verification, and EXIF-safe image encoding helpers.
+ * Discriminative canonical facial geometry extraction, strict similarity matching,
+ * and full 8-orientation EXIF + aspect-preserving crop helpers.
  */
 public final class FaceVectorHelper {
+
+    public static final int MIN_FEATURE_COUNT = 12;
+    public static final int MIN_DEEP_HYBRID_COUNT = 204;
+    private static final double MIN_DEEP_COSINE = 0.70;
+    private static final double MAX_GEOMETRIC_SANITY_RMSE = 0.14;
+    private static final double MAX_GEOMETRIC_SANITY_DIFF = 0.30;
 
     private FaceVectorHelper() {
     }
 
+    /**
+     * Extracts a rotation-, translation-, and scale-invariant 12-D facial geometry vector
+     * aligned to the eye axis.
+     */
     @NonNull
     public static List<Double> extractFaceVector(@NonNull Face face) {
         FaceLandmark leftEyeLm = face.getLandmark(FaceLandmark.LEFT_EYE);
@@ -43,31 +55,162 @@ public final class FaceVectorHelper {
         PointF mouthLeft = mouthLeftLm.getPosition();
         PointF mouthRight = mouthRightLm.getPosition();
 
-        double eyeDist = Math.hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y);
+        double dxEye = rightEye.x - leftEye.x;
+        double dyEye = rightEye.y - leftEye.y;
+        double eyeDist = Math.hypot(dxEye, dyEye);
         if (eyeDist <= 1.0) {
             return Collections.emptyList();
         }
 
         double midEyeX = (leftEye.x + rightEye.x) / 2.0;
         double midEyeY = (leftEye.y + rightEye.y) / 2.0;
+        double cosT = dxEye / eyeDist;
+        double sinT = dyEye / eyeDist;
 
-        double noseDist = Math.hypot(nose.x - midEyeX, nose.y - midEyeY) / eyeDist;
-        double mouthWidth = Math.hypot(mouthRight.x - mouthLeft.x, mouthRight.y - mouthLeft.y) / eyeDist;
-        double midMouthX = (mouthLeft.x + mouthRight.x) / 2.0;
-        double midMouthY = (mouthLeft.y + mouthRight.y) / 2.0;
-        double eyeToMouth = Math.hypot(midMouthX - midEyeX, midMouthY - midEyeY) / eyeDist;
-        double noseToMouth = Math.hypot(midMouthX - nose.x, midMouthY - nose.y) / eyeDist;
-        double leftEyeToNose = Math.hypot(nose.x - leftEye.x, nose.y - leftEye.y) / eyeDist;
-        double rightEyeToNose = Math.hypot(nose.x - rightEye.x, nose.y - rightEye.y) / eyeDist;
+        // Always orient vertical perpendicular axis v toward the mouth so horizontal
+        // camera mirroring never flips v upside down.
+        double mouthMidImgX = (mouthLeft.x + mouthRight.x) / 2.0;
+        double mouthMidImgY = (mouthLeft.y + mouthRight.y) / 2.0;
+        double perpX = -sinT;
+        double perpY = cosT;
+        double dotDown = (mouthMidImgX - midEyeX) * perpX + (mouthMidImgY - midEyeY) * perpY;
+        double downX = dotDown >= 0.0 ? perpX : -perpX;
+        double downY = dotDown >= 0.0 ? perpY : -perpY;
 
-        return Arrays.asList(noseDist, mouthWidth, eyeToMouth, noseToMouth, leftEyeToNose, rightEyeToNose);
+        // Canonical projection normalized by inter-ocular distance:
+        // u = along eye line (left -> right), v = downward toward mouth
+        double[] noseUV = toCanonical(nose, midEyeX, midEyeY, cosT, sinT, downX, downY, eyeDist);
+        double[] mlUV = toCanonical(mouthLeft, midEyeX, midEyeY, cosT, sinT, downX, downY, eyeDist);
+        double[] mrUV = toCanonical(mouthRight, midEyeX, midEyeY, cosT, sinT, downX, downY, eyeDist);
+
+        double mouthCenterU = (mlUV[0] + mrUV[0]) / 2.0;
+        double mouthCenterV = (mlUV[1] + mrUV[1]) / 2.0;
+        double mouthWidth = Math.hypot(mrUV[0] - mlUV[0], mrUV[1] - mlUV[1]);
+        double noseToMouth = Math.hypot(mouthCenterU - noseUV[0], mouthCenterV - noseUV[1]);
+        double leftEyeToMouthLeft = Math.hypot(mlUV[0] + 0.5, mlUV[1]);
+        double rightEyeToMouthRight = Math.hypot(mrUV[0] - 0.5, mrUV[1]);
+
+        Rect box = face.getBoundingBox();
+        double faceWidthRatio = box.width() > 0 ? (box.width() / eyeDist) : 2.1;
+        double faceAspectRatio = box.width() > 0 ? ((double) box.height() / box.width()) : 1.25;
+
+        FaceLandmark mouthBottomLm = face.getLandmark(FaceLandmark.MOUTH_BOTTOM);
+        double mouthBottomV = mouthBottomLm != null
+                ? toCanonical(mouthBottomLm.getPosition(), midEyeX, midEyeY, cosT, sinT, downX, downY, eyeDist)[1]
+                : (mouthCenterV + 0.12);
+
+        FaceLandmark leftCheekLm = face.getLandmark(FaceLandmark.LEFT_CHEEK);
+        FaceLandmark rightCheekLm = face.getLandmark(FaceLandmark.RIGHT_CHEEK);
+        double cheekSpan = (leftCheekLm != null && rightCheekLm != null)
+                ? Math.hypot(
+                        rightCheekLm.getPosition().x - leftCheekLm.getPosition().x,
+                        rightCheekLm.getPosition().y - leftCheekLm.getPosition().y
+                ) / eyeDist
+                : faceWidthRatio * 0.65;
+
+        return Arrays.asList(
+                noseUV[0],
+                noseUV[1],
+                mouthCenterU,
+                mouthCenterV,
+                mouthWidth,
+                noseToMouth,
+                leftEyeToMouthLeft,
+                rightEyeToMouthRight,
+                faceWidthRatio,
+                faceAspectRatio,
+                mouthBottomV,
+                cheekSpan
+        );
+    }
+
+    private static double[] toCanonical(
+            PointF p,
+            double midEyeX,
+            double midEyeY,
+            double cosT,
+            double sinT,
+            double downX,
+            double downY,
+            double eyeDist
+    ) {
+        double dx = p.x - midEyeX;
+        double dy = p.y - midEyeY;
+        double u = (dx * cosT + dy * sinT) / eyeDist;
+        double v = (dx * downX + dy * downY) / eyeDist;
+        return new double[]{u, v};
+    }
+
+    public static boolean hasDeepProfile(@Nullable List<Double> vector) {
+        return vector != null && vector.size() >= MIN_DEEP_HYBRID_COUNT;
+    }
+
+    /**
+     * Computes cosine similarity over the neural embedding suffix [12 .. n).
+     */
+    public static double computeDeepCosineSimilarity(@NonNull List<Double> enrolled, @NonNull List<Double> candidate) {
+        if (enrolled.size() < MIN_DEEP_HYBRID_COUNT
+                || candidate.size() < MIN_DEEP_HYBRID_COUNT
+                || enrolled.size() != candidate.size()) {
+            return 0.0;
+        }
+        double dot = 0.0;
+        double normA = 0.0;
+        double normB = 0.0;
+        for (int i = MIN_FEATURE_COUNT; i < enrolled.size(); i++) {
+            double a = enrolled.get(i);
+            double b = candidate.get(i);
+            dot += a * b;
+            normA += a * a;
+            normB += b * b;
+        }
+        double denom = Math.sqrt(normA) * Math.sqrt(normB);
+        return denom > 1e-8 ? (dot / denom) : 0.0;
+    }
+
+    /**
+     * Computes calibrated 0..100 match confidence combining MobileFaceNet 192-D neural cosine
+     * similarity with 12-D eye-aligned facial geometry sanity.
+     */
+    public static int computeMatchScorePercent(@NonNull List<Double> enrolled, @NonNull List<Double> candidate) {
+        if (enrolled.size() < MIN_DEEP_HYBRID_COUNT || enrolled.size() != candidate.size()) {
+            return 0;
+        }
+        double[] geoStats = computeGeometricError(enrolled, candidate);
+        double geoRmse = geoStats[0];
+        double deepCos = computeDeepCosineSimilarity(enrolled, candidate);
+
+        double neuralScore = Math.max(0.0, Math.min(1.0, (deepCos - 0.25) / 0.65));
+        double geoScore = Math.max(0.0, 1.0 - (geoRmse / 0.30));
+        double combined = 0.85 * neuralScore + 0.15 * geoScore;
+        return (int) Math.round(Math.max(0.0, Math.min(100.0, combined * 100.0)));
     }
 
     public static boolean isFaceMatch(@NonNull List<Double> enrolled, @NonNull List<Double> candidate) {
-        if (enrolled.isEmpty() || candidate.isEmpty()) {
+        if (enrolled.size() < MIN_DEEP_HYBRID_COUNT
+                || candidate.size() < MIN_DEEP_HYBRID_COUNT
+                || enrolled.size() != candidate.size()) {
             return false;
         }
-        return SecurityCryptoHelper.cosineSimilarity(enrolled, candidate) >= 0.96;
+        double[] geoStats = computeGeometricError(enrolled, candidate);
+        double geoRmse = geoStats[0];
+        double geoMaxDiff = geoStats[1];
+        if (geoRmse > MAX_GEOMETRIC_SANITY_RMSE || geoMaxDiff > MAX_GEOMETRIC_SANITY_DIFF) {
+            return false;
+        }
+        double deepCos = computeDeepCosineSimilarity(enrolled, candidate);
+        return deepCos >= MIN_DEEP_COSINE;
+    }
+
+    private static double[] computeGeometricError(@NonNull List<Double> enrolled, @NonNull List<Double> candidate) {
+        double sumSq = 0.0;
+        double maxDiff = 0.0;
+        for (int i = 0; i < MIN_FEATURE_COUNT; i++) {
+            double diff = Math.abs(enrolled.get(i) - candidate.get(i));
+            if (diff > maxDiff) maxDiff = diff;
+            sumSq += diff * diff;
+        }
+        return new double[]{Math.sqrt(sumSq / MIN_FEATURE_COUNT), maxDiff};
     }
 
     @Nullable
@@ -76,27 +219,56 @@ public final class FaceVectorHelper {
         if (raw == null) {
             return null;
         }
-        int rotationDegrees = 0;
+        Matrix matrix = new Matrix();
+        boolean hasTransform = false;
         try {
             ExifInterface exif = new ExifInterface(file.getAbsolutePath());
             int orientation = exif.getAttributeInt(
                     ExifInterface.TAG_ORIENTATION,
                     ExifInterface.ORIENTATION_NORMAL
             );
-            if (orientation == ExifInterface.ORIENTATION_ROTATE_90) rotationDegrees = 90;
-            else if (orientation == ExifInterface.ORIENTATION_ROTATE_180) rotationDegrees = 180;
-            else if (orientation == ExifInterface.ORIENTATION_ROTATE_270) rotationDegrees = 270;
+            switch (orientation) {
+                case ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                    matrix.setScale(-1f, 1f);
+                    hasTransform = true;
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_180:
+                    matrix.setRotate(180f);
+                    hasTransform = true;
+                    break;
+                case ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                    matrix.setScale(1f, -1f);
+                    hasTransform = true;
+                    break;
+                case ExifInterface.ORIENTATION_TRANSPOSE:
+                    matrix.setRotate(90f);
+                    matrix.postScale(-1f, 1f);
+                    hasTransform = true;
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_90:
+                    matrix.setRotate(90f);
+                    hasTransform = true;
+                    break;
+                case ExifInterface.ORIENTATION_TRANSVERSE:
+                    matrix.setRotate(-90f);
+                    matrix.postScale(-1f, 1f);
+                    hasTransform = true;
+                    break;
+                case ExifInterface.ORIENTATION_ROTATE_270:
+                    matrix.setRotate(270f);
+                    hasTransform = true;
+                    break;
+                default:
+                    break;
+            }
         } catch (Exception ignored) {
         }
 
-        Bitmap oriented = raw;
-        if (rotationDegrees != 0) {
-            Matrix matrix = new Matrix();
-            matrix.postRotate(rotationDegrees);
-            oriented = Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), matrix, true);
-        }
+        Bitmap oriented = hasTransform
+                ? Bitmap.createBitmap(raw, 0, 0, raw.getWidth(), raw.getHeight(), matrix, true)
+                : raw;
 
-        int maxDim = 640;
+        int maxDim = 720;
         if (oriented.getWidth() > maxDim || oriented.getHeight() > maxDim) {
             float scale = Math.min((float) maxDim / oriented.getWidth(), (float) maxDim / oriented.getHeight());
             int w = Math.max(1, Math.round(oriented.getWidth() * scale));
@@ -104,6 +276,27 @@ public final class FaceVectorHelper {
             return Bitmap.createScaledBitmap(oriented, w, h, true);
         }
         return oriented;
+    }
+
+    @NonNull
+    public static Bitmap transformBitmap(@NonNull Bitmap source, float rotationDegrees, boolean flipHorizontal) {
+        Matrix m = new Matrix();
+        if (rotationDegrees != 0f) {
+            m.postRotate(rotationDegrees);
+        }
+        if (flipHorizontal) {
+            m.postScale(-1f, 1f);
+        }
+        return Bitmap.createBitmap(source, 0, 0, source.getWidth(), source.getHeight(), m, true);
+    }
+
+    @NonNull
+    public static Bitmap centerCropSquare(@NonNull Bitmap source, int sizePx) {
+        int dim = Math.min(source.getWidth(), source.getHeight());
+        int x = (source.getWidth() - dim) / 2;
+        int y = (source.getHeight() - dim) / 2;
+        Bitmap square = Bitmap.createBitmap(source, x, y, dim, dim);
+        return Bitmap.createScaledBitmap(square, sizePx, sizePx, true);
     }
 
     @NonNull

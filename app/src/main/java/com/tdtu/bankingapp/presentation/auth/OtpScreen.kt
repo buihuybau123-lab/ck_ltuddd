@@ -446,7 +446,7 @@ fun OtpScreen(
             ) {
                 Icon(Icons.Default.Face, null, tint = BankBlueDark, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Quét khuôn mặt eKYC để xác thực", color = BankBlueDark, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("Quét gương mặt xác thực sinh trắc học", color = BankBlueDark, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
 

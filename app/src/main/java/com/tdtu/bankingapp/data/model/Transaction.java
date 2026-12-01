@@ -2,6 +2,7 @@ package com.tdtu.bankingapp.data.model;
 
 import androidx.annotation.NonNull;
 import com.google.firebase.Timestamp;
+import java.util.Locale;
 
 public class Transaction {
     private String txId = "";
@@ -44,7 +45,7 @@ public class Transaction {
     @NonNull
     public TransactionType toType() {
         try {
-            return TransactionType.valueOf(type);
+            return TransactionType.valueOf(type.trim().toUpperCase(Locale.ROOT));
         } catch (Exception e) {
             return TransactionType.OTHER;
         }
@@ -53,7 +54,7 @@ public class Transaction {
     @NonNull
     public TransactionStatus toStatus() {
         try {
-            return TransactionStatus.valueOf(status);
+            return TransactionStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
         } catch (Exception e) {
             return TransactionStatus.PENDING;
         }

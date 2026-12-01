@@ -10,8 +10,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CallMade
+import androidx.compose.material.icons.filled.CallReceived
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -68,7 +71,115 @@ fun CashflowSummaryCard(
                 color = BankGreen,
                 trackColor = BankRed.copy(alpha = 0.7f)
             )
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 12.dp),
+                color = BankCardBorder.copy(alpha = 0.7f)
+            )
+            TransferBreakdownSection(stats = stats, hideAmounts = false)
         }
+    }
+}
+
+@Composable
+fun TransferBreakdownSection(
+    stats: SpendingStats,
+    hideAmounts: Boolean
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.SwapHoriz, null, tint = BankBlue, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Thống kê Chuyển khoản", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = BankBlueDark)
+            }
+            Surface(
+                color = BankBlue.copy(alpha = 0.1f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    "${stats.transferTotalCount} giao dịch",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = BankBlue,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                color = Color(0xFFEEF2FF),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BankBlue.copy(alpha = 0.2f))
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CallMade, null, tint = BankBlue, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Chuyển khoản đi", fontSize = 11.sp, color = BankBlueDark, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (hideAmounts) "-•••••• ₫" else "-${stats.transferOutAmount.toVnd()}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BankBlue
+                    )
+                    Text(
+                        "${stats.transferOutCount} lần chuyển",
+                        fontSize = 10.sp,
+                        color = BankTextMuted
+                    )
+                }
+            }
+
+            Surface(
+                modifier = Modifier.weight(1f),
+                color = Color(0xFFECFDF5),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, BankGreen.copy(alpha = 0.25f))
+            ) {
+                Column(Modifier.padding(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CallReceived, null, tint = BankGreen, modifier = Modifier.size(13.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Nhận chuyển khoản", fontSize = 11.sp, color = BankBlueDark, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (hideAmounts) "+•••••• ₫" else "+${stats.transferInAmount.toVnd()}",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = BankGreen
+                    )
+                    Text(
+                        "${stats.transferInCount} lần nhận",
+                        fontSize = 10.sp,
+                        color = BankTextMuted
+                    )
+                }
+            }
+        }
+
+        Text(
+            if (hideAmounts) {
+                "Nạp tiền: ${stats.depositCount} GD • Rút tiền: ${stats.withdrawCount} GD • Hóa đơn/ĐT: ${stats.billsTopupCount} GD"
+            } else {
+                "Nạp: ${stats.depositCount} (${stats.depositAmount.toVnd()}) • Rút: ${stats.withdrawCount} (${stats.withdrawAmount.toVnd()}) • Hóa đơn/ĐT: ${stats.billsTopupCount}"
+            },
+            fontSize = 11.sp,
+            color = BankTextMuted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -240,6 +351,13 @@ fun HomeSpendingOverviewCard(
                 color = BankGreen,
                 trackColor = BankRed.copy(alpha = 0.7f)
             )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 12.dp),
+                color = BankCardBorder.copy(alpha = 0.7f)
+            )
+
+            TransferBreakdownSection(stats = stats, hideAmounts = hideAmounts)
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 12.dp),

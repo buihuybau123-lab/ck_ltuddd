@@ -22,12 +22,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tdtu.bankingapp.presentation.theme.*
 import com.tdtu.bankingapp.util.BankingFormatters
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.OfficerBankStats
 import com.tdtu.bankingapp.util.toVnd
+import com.tdtu.bankingapp.util.toVndWords
 import java.util.Locale
 
 @Composable
@@ -130,9 +133,17 @@ private fun OfficerKpiCard(
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Text(value, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = color)
+            Text(
+                value,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 19.sp,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false
+            )
             Spacer(Modifier.height(2.dp))
-            Text(subtitle, fontSize = 11.sp, color = BankTextMuted, maxLines = 1)
+            Text(subtitle, fontSize = 11.sp, color = BankTextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -232,13 +243,21 @@ private fun AccountPortfolioDonutCard(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                                 Box(Modifier.size(9.dp).clip(CircleShape).background(seg.color))
                                 Spacer(Modifier.width(6.dp))
-                                Text("${seg.label} (${seg.count}) • $pct%", fontSize = 11.sp, maxLines = 1)
+                                Text(
+                                    "${seg.label} (${seg.count}) • $pct%",
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
                             }
+                            Spacer(Modifier.width(6.dp))
                             Text(
                                 BankingFormatters.formatShortVnd(seg.value),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = BankBlueDark
+                                color = BankBlueDark,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -287,24 +306,27 @@ private fun EkycCoverageCard(
                 trackColor = Color(0xFFE2E8F0)
             )
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                EkycPill("Đủ khuôn mặt", stats.biometricVerifiedCount, BankGreen)
-                EkycPill("Thiếu ảnh mặt", stats.flagOnlyEkycCount, Color(0xFFF59E0B))
-                EkycPill("Chưa eKYC", stats.unverifiedEkycCount, BankRed)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                EkycPill("Đủ Deep AI", stats.biometricVerifiedCount, BankGreen, Modifier.weight(1f))
+                EkycPill("Thiếu ảnh", stats.flagOnlyEkycCount, Color(0xFFF59E0B), Modifier.weight(1f))
+                EkycPill("Chưa eKYC", stats.unverifiedEkycCount, BankRed, Modifier.weight(1f))
             }
         }
     }
 }
 
 @Composable
-private fun EkycPill(label: String, count: Int, color: Color) {
-    Surface(color = color.copy(alpha = 0.1f), shape = RoundedCornerShape(10.dp)) {
+private fun EkycPill(label: String, count: Int, color: Color, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier, color = color.copy(alpha = 0.1f), shape = RoundedCornerShape(10.dp)) {
         Text(
             "$label: $count",
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = color,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp)
         )
     }
 }
@@ -325,25 +347,56 @@ private fun BankTransactionStatsCard(stats: OfficerBankStats) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text("Lưu lượng Giao dịch Hệ thống", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = BankBlueDark)
                     Text("${stats.successfulTxCount} giao dịch thành công", fontSize = 11.sp, color = BankTextMuted)
                 }
+                Spacer(Modifier.width(8.dp))
                 Text(
                     stats.totalTxVolume.toVnd(),
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 14.sp,
-                    color = BankBlue
+                    color = BankBlue,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (stats.totalTxVolume > 0.0) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "Bằng chữ: ${stats.totalTxVolume.toVndWords()}",
+                    fontSize = 11.sp,
+                    color = BankTextMuted
                 )
             }
             Spacer(Modifier.height(12.dp))
             stats.txSummaries.forEach { item ->
                 val itemColor = Color(item.colorHex)
-                val ratio = if (stats.totalTxVolume > 0.0) (item.volume / maxVolume).toFloat() else 0f
+                val ratio = if (maxVolume > 0.0) (item.volume / maxVolume).toFloat().coerceIn(0f, 1f) else 0f
+                val pct = if (stats.totalTxVolume > 0.0) (item.volume * 100.0 / stats.totalTxVolume).toInt() else 0
                 Column(Modifier.padding(vertical = 4.dp)) {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        Text("${item.label} (${item.count})", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                        Text(item.volume.toVnd(), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = itemColor)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${item.label} (${item.count} • $pct%)",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            item.volume.toVnd(),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = itemColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(

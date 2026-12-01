@@ -3,6 +3,8 @@ package com.tdtu.bankingapp.presentation.home
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -19,6 +21,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -30,6 +33,7 @@ import com.tdtu.bankingapp.util.QrBitmapHelper
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper
 import com.tdtu.bankingapp.util.maskAccountNumber
 import com.tdtu.bankingapp.util.toVnd
+import com.tdtu.bankingapp.util.toVndWords
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -341,6 +345,13 @@ fun HomeScreen(
                                     color = Color.White,
                                     letterSpacing = (-0.5).sp
                                 )
+                                if (!hideBalance && totalBalance > 0.0) {
+                                    Text(
+                                        "Bằng chữ: ${totalBalance.toVndWords()}",
+                                        fontSize = 11.sp,
+                                        color = Color.White.copy(alpha = 0.8f)
+                                    )
+                                }
 
                                 Spacer(Modifier.height(8.dp))
                                 val vecSize = user?.faceVector?.size ?: 0
@@ -406,6 +417,176 @@ fun HomeScreen(
                 }
             }
 
+            // Accounts Section Moved First (Horizontal Tabs when multiple accounts)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Tài khoản & Thẻ của tôi", fontWeight = FontWeight.Bold, fontSize = 17.sp, color = BankBlueDark)
+                        if (accounts.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                color = BankBlue.copy(alpha = 0.1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    "${accounts.size}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BankBlue,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    TextButton(onClick = { showCreateAccountDialog = true }) {
+                        Icon(Icons.Default.Add, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Mở thêm TK")
+                    }
+                }
+            }
+
+            if (accounts.isEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        border = BorderStroke(1.dp, BankCardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                Icons.Default.AccountBalanceWallet, null,
+                                modifier = Modifier.size(48.dp), tint = BankBlue.copy(0.4f)
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text("Đang thiết lập hoặc chưa có tài khoản", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Mở tài khoản mới với xác thực 2FA để giao dịch ngay",
+                                fontSize = 12.sp, color = BankTextMuted
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Button(
+                                onClick = { showCreateAccountDialog = true },
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Mở tài khoản ngay")
+                            }
+                        }
+                    }
+                }
+            } else if (accounts.size == 1) {
+                item(key = accounts.first().accountId) {
+                    val account = accounts.first()
+                    AccountCard(
+                        account = account,
+                        hideBalance = hideBalance,
+                        onCopyNumber = { num ->
+                            clipboard.setText(AnnotatedString(num))
+                            scope.launch { snackbarHostState.showSnackbar("Đã sao chép số tài khoản $num") }
+                        },
+                        onDeleteClick = { accountToDelete = account },
+                        onClick = { onNavigateToAccount(account.accountId) }
+                    )
+                }
+            } else {
+                item {
+                    val pagerState = rememberPagerState(initialPage = 0, pageCount = { accounts.size })
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            itemsIndexed(accounts, key = { _, acc -> acc.accountId }) { index, acc ->
+                                val isSelected = pagerState.currentPage == index
+                                val tabTitle = when (acc.toAccountType()) {
+                                    AccountType.CHECKING -> "Thanh toán"
+                                    AccountType.SAVING -> "Tiết kiệm"
+                                    AccountType.MORTGAGE -> "Vay thế chấp"
+                                }
+                                val tabAccent = when (acc.toAccountType()) {
+                                    AccountType.CHECKING -> BankBlue
+                                    AccountType.SAVING -> BankGreen
+                                    AccountType.MORTGAGE -> Color(0xFF7C3AED)
+                                }
+                                Surface(
+                                    color = if (isSelected) tabAccent else Color.White,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = if (isSelected) null else BorderStroke(1.dp, BankCardBorder),
+                                    shadowElevation = if (isSelected) 3.dp else 0.dp,
+                                    modifier = Modifier.clickable {
+                                        scope.launch { pagerState.animateScrollToPage(index) }
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isSelected) BankGold else tabAccent)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "$tabTitle •${acc.accountNumber.takeLast(4)}",
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) Color.White else BankBlueDark,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { page ->
+                            val account = accounts[page]
+                            AccountCard(
+                                account = account,
+                                hideBalance = hideBalance,
+                                onCopyNumber = { num ->
+                                    clipboard.setText(AnnotatedString(num))
+                                    scope.launch { snackbarHostState.showSnackbar("Đã sao chép số tài khoản $num") }
+                                },
+                                onDeleteClick = { accountToDelete = account },
+                                onClick = { onNavigateToAccount(account.accountId) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Unified Statistics & Donut Chart Section
+            item {
+                Spacer(Modifier.height(10.dp))
+                HomeSpendingOverviewCard(
+                    stats = spendingStats,
+                    accounts = accounts,
+                    selectedAccountId = selectedStatsAccountId,
+                    hideAmounts = hideBalance,
+                    onSelectAccount = { viewModel.setSelectedStatsAccountId(it) },
+                    onOpenDetails = openStatistics,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+
             // AI Chatbot Spotlight Banner
             item {
                 Spacer(Modifier.height(14.dp))
@@ -438,85 +619,6 @@ fun HomeScreen(
                         }
                         Icon(Icons.Default.ChevronRight, null, tint = BankBlue)
                     }
-                }
-            }
-
-            // Unified Statistics & Donut Chart Section
-            item {
-                Spacer(Modifier.height(14.dp))
-                HomeSpendingOverviewCard(
-                    stats = spendingStats,
-                    accounts = accounts,
-                    selectedAccountId = selectedStatsAccountId,
-                    hideAmounts = hideBalance,
-                    onSelectAccount = { viewModel.setSelectedStatsAccountId(it) },
-                    onOpenDetails = openStatistics,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                )
-            }
-
-            // Accounts Section Header
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 16.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Tài khoản & Thẻ của tôi", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    TextButton(onClick = { showCreateAccountDialog = true }) {
-                        Icon(Icons.Default.Add, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Mở thêm TK")
-                    }
-                }
-            }
-
-            if (accounts.isEmpty()) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                        border = BorderStroke(1.dp, BankCardBorder)
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Default.AccountBalanceWallet, null,
-                                modifier = Modifier.size(48.dp), tint = BankBlue.copy(0.4f)
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            Text("Đang thiết lập hoặc chưa có tài khoản", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Mở tài khoản mới với xác thực 2FA để giao dịch ngay",
-                                fontSize = 12.sp, color = BankTextMuted
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = { showCreateAccountDialog = true },
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Mở tài khoản ngay")
-                            }
-                        }
-                    }
-                }
-            } else {
-                items(accounts, key = { it.accountId }) { account ->
-                    AccountCard(
-                        account = account,
-                        hideBalance = hideBalance,
-                        onCopyNumber = { num ->
-                            clipboard.setText(AnnotatedString(num))
-                            scope.launch { snackbarHostState.showSnackbar("Đã sao chép số tài khoản $num") }
-                        },
-                        onDeleteClick = { accountToDelete = account },
-                        onClick = { onNavigateToAccount(account.accountId) }
-                    )
                 }
             }
         }
@@ -663,6 +765,15 @@ private fun AccountCard(
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White
                 )
+                if (!hideBalance && account.balance > 0.0) {
+                    Text(
+                        "Bằng chữ: ${account.balance.toVndWords()}",
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = 0.8f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 if (account.toAccountType() == AccountType.SAVING) {
                     Spacer(Modifier.height(8.dp))

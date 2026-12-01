@@ -29,9 +29,12 @@ import java.util.*
 
 private enum class TxFilter(val label: String) {
     ALL("Tất cả"),
-    TRANSFER("Chuyển khoản"),
+    TRANSFER("Chuyển trả / Nhận"),
     INCOMING("Tiền vào"),
-    OUTGOING("Tiền ra")
+    OUTGOING("Tiền ra"),
+    DEPOSIT("Nạp tiền"),
+    WITHDRAWAL("Rút tiền"),
+    BILLS("Hóa đơn & ĐT")
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -66,6 +69,11 @@ fun TransactionHistoryScreen(
             TxFilter.TRANSFER -> uiState.transactions.filter { it.toType() == TransactionType.TRANSFER }
             TxFilter.INCOMING -> uiState.transactions.filter { it.toAccountId in scopeAccountIds }
             TxFilter.OUTGOING -> uiState.transactions.filter { it.fromAccountId in scopeAccountIds }
+            TxFilter.DEPOSIT -> uiState.transactions.filter { it.toType() == TransactionType.DEPOSIT }
+            TxFilter.WITHDRAWAL -> uiState.transactions.filter { it.toType() == TransactionType.WITHDRAWAL }
+            TxFilter.BILLS -> uiState.transactions.filter {
+                it.toType() == TransactionType.BILL_PAYMENT || it.toType() == TransactionType.PHONE_TOPUP
+            }
         }
     }
 

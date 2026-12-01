@@ -15,6 +15,9 @@ fun <T> Result<T>.getOrNull() = if (this is Result.Success) data else null
 /** Format currency VND */
 fun Double.toVnd(): String = BankingFormatters.formatVnd(this)
 
+/** Format VND currency amount in Vietnamese words */
+fun Double.toVndWords(): String = BankingFormatters.amountToVietnameseWords(this)
+
 /** Mask account number: show only last 4 digits */
 fun String.maskAccountNumber(): String = BankingFormatters.maskAccountNumber(this)
 

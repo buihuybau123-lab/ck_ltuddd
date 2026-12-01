@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
@@ -363,6 +364,9 @@ fun CreateAccountForCustomerDialog(
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
+                        if (parsedBalance > 0.0) {
+                            Text("Bằng chữ: ${parsedBalance.toVndWords()}", fontSize = 11.sp, color = BankBlue)
+                        }
                         Text("Tài khoản thanh toán không áp dụng lãi suất (0%/năm).", fontSize = 11.sp, color = BankTextMuted)
                     }
                     AccountType.SAVING -> {
@@ -374,6 +378,9 @@ fun CreateAccountForCustomerDialog(
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
+                        if (parsedBalance > 0.0) {
+                            Text("Bằng chữ: ${parsedBalance.toVndWords()}", fontSize = 11.sp, color = BankBlue)
+                        }
                         OutlinedTextField(
                             value = interestRateText,
                             onValueChange = { interestRateText = it; errorMsg = null },
@@ -414,6 +421,9 @@ fun CreateAccountForCustomerDialog(
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
+                        if (parsedLoan > 0.0) {
+                            Text("Vay bằng chữ: ${parsedLoan.toVndWords()}", fontSize = 11.sp, color = BankBlue)
+                        }
                         OutlinedTextField(
                             value = interestRateText,
                             onValueChange = { interestRateText = it; errorMsg = null },
@@ -769,6 +779,10 @@ fun CounterTransactionDialog(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
+                val parsedAmt = amountText.toDoubleOrNull() ?: 0.0
+                if (parsedAmt > 0.0) {
+                    Text("Bằng chữ: ${parsedAmt.toVndWords()}", fontSize = 11.sp, color = BankBlue, fontWeight = FontWeight.Medium)
+                }
                 errorMsg?.let { Text(it, color = BankRed, fontSize = 12.sp) }
             }
         },
@@ -829,12 +843,38 @@ fun CustomerAccountsSheetDialog(
     onOpenNewAccount: () -> Unit,
     onSupportEkyc: () -> Unit
 ) {
+    val avatarBmp = remember(customer.faceImageUrl) {
+        FaceVectorHelper.decodeDataUriBitmap(customer.faceImageUrl)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column {
-                Text(customer.fullName, fontWeight = FontWeight.Bold)
-                Text("${customer.email} • ${customer.phoneNumber}", fontSize = 12.sp, color = BankTextMuted)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier.size(42.dp).clip(CircleShape).background(BankBlue),
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        avatarBmp != null -> Image(
+                            bitmap = avatarBmp.asImageBitmap(),
+                            contentDescription = "Avatar KH",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(CircleShape)
+                        )
+                        customer.faceImageUrl.startsWith("http") -> AsyncImage(
+                            model = customer.faceImageUrl,
+                            contentDescription = "Avatar KH",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(CircleShape)
+                        )
+                        else -> Icon(Icons.Default.Person, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(customer.fullName, fontWeight = FontWeight.Bold)
+                    Text("${customer.email} • ${customer.phoneNumber}", fontSize = 12.sp, color = BankTextMuted)
+                }
             }
         },
         text = {
@@ -870,6 +910,9 @@ fun CustomerAccountsSheetDialog(
                                     Text(acc.balance.toVnd(), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                                 Text("STK: ${acc.accountNumber}", fontSize = 11.sp, color = BankTextMuted)
+                                if (acc.balance > 0.0) {
+                                    Text("Bằng chữ: ${acc.balance.toVndWords()}", fontSize = 10.sp, color = BankTextMuted)
+                                }
                             }
                         }
                     }

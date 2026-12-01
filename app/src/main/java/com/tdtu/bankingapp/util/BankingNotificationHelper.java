@@ -180,8 +180,51 @@ public final class BankingNotificationHelper {
         String feeNote = tx.getFee() > 0.0
                 ? " (phí " + BankingFormatters.formatVnd(tx.getFee()) + ")"
                 : "";
-        return "Đã chuyển -" + BankingFormatters.formatVnd(tx.getAmount()) + feeNote
+        return "Đã chuyển -" + BankingFormatters.formatVnd(tx.getAmount())
+                + " (" + BankingFormatters.amountToVietnameseWords(tx.getAmount()) + ")"
+                + feeNote
                 + " đến " + recipient + " (" + tx.getToBankName() + ").";
+    }
+
+    @NonNull
+    public static String buildIncomingMoneyMessage(@NonNull Transaction tx) {
+        String amountStr = BankingFormatters.formatVnd(tx.getAmount());
+        String wordsStr = BankingFormatters.amountToVietnameseWords(tx.getAmount());
+        String destAcc = tx.getToAccountNumber() != null && !tx.getToAccountNumber().trim().isEmpty()
+                ? tx.getToAccountNumber()
+                : "tài khoản";
+        String desc = tx.getDescription() != null ? tx.getDescription().trim() : "";
+
+        if (tx.toType() == TransactionType.DEPOSIT) {
+            return "TK " + destAcc + " vừa nhận +" + amountStr + " (" + wordsStr + ")"
+                    + (desc.isEmpty() ? "." : " • " + desc);
+        }
+
+        String sender = tx.getSenderName() != null && !tx.getSenderName().trim().isEmpty()
+                ? tx.getSenderName()
+                : (tx.getFromAccountNumber() != null && !tx.getFromAccountNumber().trim().isEmpty()
+                        ? "TK " + tx.getFromAccountNumber()
+                        : "tài khoản khác");
+        return "Nhận +" + amountStr + " (" + wordsStr + ") từ " + sender
+                + " vào TK " + destAcc
+                + (desc.isEmpty() ? "." : " • ND: " + desc);
+    }
+
+    public static void notifyIncomingMoney(@Nullable Context context, @NonNull Transaction tx) {
+        String title = tx.toType() == TransactionType.DEPOSIT
+                ? "Nhận tiền nạp vào tài khoản"
+                : "Nhận tiền chuyển khoản";
+        notifyOperationSuccess(context, title, buildIncomingMoneyMessage(tx));
+    }
+
+    private static volatile long selfDepositSuppressUntilMs = 0L;
+
+    public static void markRecentSelfDepositWindow(long durationMs) {
+        selfDepositSuppressUntilMs = System.currentTimeMillis() + durationMs;
+    }
+
+    public static boolean isInSelfDepositWindow() {
+        return System.currentTimeMillis() <= selfDepositSuppressUntilMs;
     }
 
     public static void notifyTransactionSuccess(@Nullable Context context, @NonNull Transaction tx) {
@@ -192,19 +235,24 @@ public final class BankingNotificationHelper {
             notifyOperationSuccess(
                     context,
                     "Nạp điện thoại thành công",
-                    "Đã thanh toán -" + BankingFormatters.formatVnd(tx.getAmount()) + " • " + tx.getDescription()
+                    "Đã thanh toán -" + BankingFormatters.formatVnd(tx.getAmount())
+                            + " (" + BankingFormatters.amountToVietnameseWords(tx.getAmount()) + ") • "
+                            + tx.getDescription()
             );
         } else if (type == TransactionType.BILL_PAYMENT) {
             notifyOperationSuccess(
                     context,
                     "Thanh toán hóa đơn thành công",
-                    "Đã thanh toán -" + BankingFormatters.formatVnd(tx.getAmount()) + " • " + tx.getDescription()
+                    "Đã thanh toán -" + BankingFormatters.formatVnd(tx.getAmount())
+                            + " (" + BankingFormatters.amountToVietnameseWords(tx.getAmount()) + ") • "
+                            + tx.getDescription()
             );
         } else {
             notifyOperationSuccess(
                     context,
                     "Giao dịch thành công",
-                    tx.getDescription() + " (" + BankingFormatters.formatVnd(tx.getAmount()) + ")"
+                    tx.getDescription() + " (" + BankingFormatters.formatVnd(tx.getAmount())
+                            + " - " + BankingFormatters.amountToVietnameseWords(tx.getAmount()) + ")"
             );
         }
     }

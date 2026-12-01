@@ -14,6 +14,7 @@ import com.tdtu.bankingapp.data.model.User
 import com.tdtu.bankingapp.data.model.UserRole
 import java.util.UUID
 import com.tdtu.bankingapp.domain.repository.AuthRepository
+import com.tdtu.bankingapp.util.BankingNotificationHelper
 import com.tdtu.bankingapp.util.FaceVectorHelper
 import com.tdtu.bankingapp.util.Result
 import kotlinx.coroutines.channels.awaitClose
@@ -89,6 +90,7 @@ class AuthRepositoryImpl @Inject constructor(
     }
 
     override suspend fun logout() {
+        BankingNotificationHelper.clearHistory()
         auth.signOut()
     }
 

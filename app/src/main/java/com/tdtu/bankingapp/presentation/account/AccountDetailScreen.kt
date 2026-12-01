@@ -24,6 +24,7 @@ import com.tdtu.bankingapp.data.model.*
 import com.tdtu.bankingapp.presentation.theme.*
 import com.tdtu.bankingapp.util.maskAccountNumber
 import com.tdtu.bankingapp.util.toVnd
+import com.tdtu.bankingapp.util.toVndWords
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -346,6 +347,15 @@ private fun DepositGatewayDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
+                val parsedAmt = amountText.toDoubleOrNull() ?: 0.0
+                if (parsedAmt > 0.0) {
+                    Text(
+                        "Bằng chữ: ${parsedAmt.toVndWords()}",
+                        fontSize = 11.sp,
+                        color = BankBlue,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         },
         confirmButton = {
@@ -368,14 +378,25 @@ private fun AmountDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { amountText = it.filter { c -> c.isDigit() } },
-                label = { Text(hint) },
-                suffix = { Text("₫") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                singleLine = true, modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it.filter { c -> c.isDigit() } },
+                    label = { Text(hint) },
+                    suffix = { Text("₫") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                )
+                val parsedAmt = amountText.toDoubleOrNull() ?: 0.0
+                if (parsedAmt > 0.0) {
+                    Text(
+                        "Bằng chữ: ${parsedAmt.toVndWords()}",
+                        fontSize = 11.sp,
+                        color = BankBlue,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         },
         confirmButton = {
             TextButton(onClick = {

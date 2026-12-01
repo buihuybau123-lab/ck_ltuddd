@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -12,6 +14,14 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        val localProps = Properties().apply {
+            val f = rootProject.file("local.properties")
+            if (f.exists()) f.inputStream().use { load(it) }
+        }
+        val rawGeminiKey = localProps.getProperty("GEMINI_API_KEY", "").trim().trim('"', '\'')
+        val geminiKey = rawGeminiKey.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiKey\"")
+
         applicationId = "com.tdtu.bankingapp"
         minSdk = 26
         targetSdk = 36

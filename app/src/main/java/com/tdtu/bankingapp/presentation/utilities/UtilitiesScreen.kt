@@ -34,6 +34,7 @@ import com.tdtu.bankingapp.presentation.theme.*
 import com.tdtu.bankingapp.util.PendingAction
 import com.tdtu.bankingapp.util.PendingTransactionHolder
 import com.tdtu.bankingapp.util.toVnd
+import com.tdtu.bankingapp.util.toVndWords
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -589,6 +590,15 @@ private fun InteractiveUtilitySheet(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true, modifier = Modifier.fillMaxWidth()
             )
+            val parsedUtilityAmt = amountInput.toDoubleOrNull() ?: 0.0
+            if (parsedUtilityAmt > 0.0) {
+                Text(
+                    "Bằng chữ: ${parsedUtilityAmt.toVndWords()}",
+                    fontSize = 12.sp,
+                    color = BankBlue,
+                    fontWeight = FontWeight.Medium
+                )
+            }
 
             Button(
                 onClick = {

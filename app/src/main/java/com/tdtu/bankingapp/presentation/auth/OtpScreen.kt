@@ -242,11 +242,14 @@ class OtpViewModel @Inject constructor(
                             )
                             BankingNotificationHelper.notifyTransactionSuccess(appContext, action.transaction)
                         }
-                        is PendingAction.Deposit -> BankingNotificationHelper.notifyOperationSuccess(
-                            appContext,
-                            "Nạp tiền thành công",
-                            "Đã cộng +${action.amount.toVnd()} vào tài khoản qua ${action.method}."
-                        )
+                        is PendingAction.Deposit -> {
+                            BankingNotificationHelper.markRecentSelfDepositWindow(12_000L)
+                            BankingNotificationHelper.notifyOperationSuccess(
+                                appContext,
+                                "Nạp tiền thành công",
+                                "Đã cộng +${action.amount.toVnd()} (${action.amount.toVndWords()}) vào tài khoản qua ${action.method}."
+                            )
+                        }
                         is PendingAction.Withdraw -> BankingNotificationHelper.notifyOperationSuccess(
                             appContext,
                             "Rút tiền thành công",
@@ -353,6 +356,13 @@ fun OtpScreen(
                         Text("Số tiền", color = BankTextMuted)
                         Text(amount.toVnd(), fontWeight = FontWeight.Bold, color = BankBlue, fontSize = 18.sp)
                     }
+                    if (amount > 0.0) {
+                        Text(
+                            "Bằng chữ: ${amount.toVndWords()}",
+                            fontSize = 12.sp,
+                            color = BankTextMuted
+                        )
+                    }
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                         Text("Chi tiết", color = BankTextMuted)
@@ -409,6 +419,13 @@ fun OtpScreen(
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Text("Số tiền")
                     Text(amount.toVnd(), fontWeight = FontWeight.Bold, color = BankBlue)
+                }
+                if (amount > 0.0) {
+                    Text(
+                        "Bằng chữ: ${amount.toVndWords()}",
+                        fontSize = 11.sp,
+                        color = BankTextMuted
+                    )
                 }
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                     Text("Đối tượng")

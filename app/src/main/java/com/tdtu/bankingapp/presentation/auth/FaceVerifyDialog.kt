@@ -16,10 +16,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Face
-import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,12 +50,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
-private enum class VerifyStage {
-    IDENTITY,
-    BLINK_LIVENESS,
-    VERIFIED
-}
-
 @Composable
 fun FaceVerifyDialog(
     enrolledVector: List<Double>,
@@ -74,11 +66,10 @@ fun FaceVerifyDialog(
         )
     }
     var useFrontCamera by remember { mutableStateOf(true) }
-    var stage by remember { mutableStateOf(VerifyStage.IDENTITY) }
-    var blinkClosedSeen by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("Bước 1/2: Nhìn thẳng vào khung tròn để quét Deep AI...") }
+    var statusText by remember { mutableStateOf("Đưa khuôn mặt nhìn thẳng vào khung tròn để quét Deep AI...") }
     var isMismatch by remember { mutableStateOf(false) }
     var consecutiveMatches by remember { mutableIntStateOf(0) }
+    var matched by remember { mutableStateOf(false) }
 
     val hasDeepEnrolledProfile = enrolledVector.size >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
 
@@ -122,7 +113,7 @@ fun FaceVerifyDialog(
                         if (enrolledVector.isEmpty()) {
                             "Tài khoản chưa lưu dữ liệu khuôn mặt Deep AI MobileFaceNet (204 chiều). Vui lòng vào Hồ sơ -> Quét eKYC trước khi xác thực."
                         } else {
-                            "Hồ sơ hiện tại chỉ có ${enrolledVector.size} điểm đo cũ (chuẩn Deep AI mới yêu cầu 204 chiều MobileFaceNet + Liveness). Vui lòng vào Hồ sơ -> Cập nhật eKYC để quét lại 1 lần."
+                            "Hồ sơ hiện tại chỉ có ${enrolledVector.size} điểm đo cũ (chuẩn Deep AI yêu cầu 204 chiều MobileFaceNet). Vui lòng vào Hồ sơ -> Cập nhật eKYC để quét lại 1 lần."
                         },
                         color = Color.White.copy(0.82f),
                         fontSize = 13.sp,
@@ -168,11 +159,10 @@ fun FaceVerifyDialog(
                 }
 
                 LaunchedEffect(useFrontCamera) {
-                    stage = VerifyStage.IDENTITY
-                    blinkClosedSeen = false
                     consecutiveMatches = 0
                     isMismatch = false
-                    statusText = "Bước 1/2: Nhìn thẳng vào khung tròn để quét Deep AI..."
+                    matched = false
+                    statusText = "Đưa khuôn mặt nhìn thẳng vào khung tròn để quét Deep AI..."
 
                     val providerFuture = ProcessCameraProvider.getInstance(context)
                     providerFuture.addListener({
@@ -187,11 +177,7 @@ fun FaceVerifyDialog(
 
                         analysis.setAnalyzer(cameraExecutor) { imageProxy ->
                             val now = System.currentTimeMillis()
-                            val currentStage = stage
-                            val needDeepInference = currentStage == VerifyStage.IDENTITY || blinkClosedSeen
-                            val minIntervalMs = if (needDeepInference) 200L else 45L
-
-                            if (verifiedDispatched.get() || (now - lastAnalyzedAtMs.get() < minIntervalMs)) {
+                            if (verifiedDispatched.get() || (now - lastAnalyzedAtMs.get() < 200L)) {
                                 imageProxy.close()
                                 return@setAnalyzer
                             }
@@ -217,8 +203,6 @@ fun FaceVerifyDialog(
                                     val face = faces.firstOrNull()
                                     if (face == null) {
                                         consecutiveMatches = 0
-                                        blinkClosedSeen = false
-                                        stage = VerifyStage.IDENTITY
                                         isMismatch = false
                                         statusText = "Không thấy khuôn mặt — giữ camera thẳng"
                                         return@addOnSuccessListener
@@ -226,97 +210,48 @@ fun FaceVerifyDialog(
 
                                     val yaw = abs(face.headEulerAngleY)
                                     val roll = abs(face.headEulerAngleZ)
-                                    val leftEyeProb = face.leftEyeOpenProbability
-                                    val rightEyeProb = face.rightEyeOpenProbability
+                                    if (yaw > 18f || roll > 18f) {
+                                        consecutiveMatches = 0
+                                        isMismatch = false
+                                        statusText = "Hãy nhìn thẳng trực diện vào camera"
+                                        return@addOnSuccessListener
+                                    }
 
-                                    when (stage) {
-                                        VerifyStage.IDENTITY -> {
-                                            if (yaw > 18f || roll > 18f) {
-                                                consecutiveMatches = 0
-                                                isMismatch = false
-                                                statusText = "Bước 1/2: Hãy nhìn thẳng trực diện vào camera"
-                                                return@addOnSuccessListener
-                                            }
-                                            if ((leftEyeProb ?: 1f) < 0.35f && (rightEyeProb ?: 1f) < 0.35f) {
-                                                consecutiveMatches = 0
-                                                isMismatch = false
-                                                statusText = "Bước 1/2: Mở mắt rõ nhìn thẳng để quét Deep AI"
-                                                return@addOnSuccessListener
-                                            }
+                                    val leftEyeProb = face.leftEyeOpenProbability ?: 1f
+                                    val rightEyeProb = face.rightEyeOpenProbability ?: 1f
+                                    if (leftEyeProb < 0.35f && rightEyeProb < 0.35f) {
+                                        consecutiveMatches = 0
+                                        isMismatch = false
+                                        statusText = "Vui lòng mở mắt rõ nhìn thẳng vào camera"
+                                        return@addOnSuccessListener
+                                    }
 
-                                            val candidateVec = DeepFaceEmbeddingHelper.extractHybridFaceVector(
-                                                context, uprightBmp, face
-                                            )
-                                            if (candidateVec.size < DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE) {
-                                                consecutiveMatches = 0
-                                                isMismatch = false
-                                                statusText = "Chưa đủ điểm đặc trưng — giữ khuôn mặt đủ sáng"
-                                                return@addOnSuccessListener
-                                            }
+                                    val candidateVec = DeepFaceEmbeddingHelper.extractHybridFaceVector(
+                                        context, uprightBmp, face
+                                    )
+                                    if (candidateVec.size < DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE) {
+                                        consecutiveMatches = 0
+                                        isMismatch = false
+                                        statusText = "Chưa đủ điểm đặc trưng — giữ khuôn mặt đủ sáng"
+                                        return@addOnSuccessListener
+                                    }
 
-                                            val score = FaceVectorHelper.computeMatchScorePercent(enrolledVector, candidateVec)
-                                            if (FaceVectorHelper.isFaceMatch(enrolledVector, candidateVec)) {
-                                                isMismatch = false
-                                                val nextStreak = consecutiveMatches + 1
-                                                consecutiveMatches = nextStreak
-                                                if (nextStreak >= 2) {
-                                                    stage = VerifyStage.BLINK_LIVENESS
-                                                    blinkClosedSeen = false
-                                                    statusText = "Bước 2/2 (Chống ảnh giả): Chớp mắt tự nhiên 1 lần!"
-                                                } else {
-                                                    statusText = "Bước 1/2: Khớp Deep AI ($score%) — giữ yên..."
-                                                }
-                                            } else {
-                                                consecutiveMatches = 0
-                                                isMismatch = true
-                                                statusText = "Khuôn mặt KHÔNG khớp hồ sơ Deep AI (độ khớp $score%)"
-                                            }
+                                    val score = FaceVectorHelper.computeMatchScorePercent(enrolledVector, candidateVec)
+                                    if (FaceVectorHelper.isFaceMatch(enrolledVector, candidateVec)) {
+                                        isMismatch = false
+                                        val nextStreak = consecutiveMatches + 1
+                                        consecutiveMatches = nextStreak
+                                        if (nextStreak >= 2 && verifiedDispatched.compareAndSet(false, true)) {
+                                            matched = true
+                                            statusText = "Khuôn mặt trùng khớp Deep AI ($score%) — Đã xác thực!"
+                                            onVerified()
+                                        } else {
+                                            statusText = "Đang xác nhận Deep AI ($nextStreak/2 • $score%)..."
                                         }
-
-                                        VerifyStage.BLINK_LIVENESS -> {
-                                            if (yaw > 22f || roll > 22f) {
-                                                statusText = "Bước 2/2: Giữ thẳng mặt và chớp mắt 1 lần"
-                                                return@addOnSuccessListener
-                                            }
-
-                                            if (!blinkClosedSeen) {
-                                                if (leftEyeProb != null && rightEyeProb != null &&
-                                                    leftEyeProb < 0.32f && rightEyeProb < 0.32f
-                                                ) {
-                                                    blinkClosedSeen = true
-                                                    statusText = "Đã nhận chớp mắt — Mở mắt nhìn thẳng để hoàn tất!"
-                                                } else {
-                                                    statusText = "Bước 2/2 (Liveness): Hãy CHỚP MẮT 1 lần trước camera"
-                                                }
-                                            } else if (leftEyeProb != null && rightEyeProb != null &&
-                                                leftEyeProb >= 0.45f && rightEyeProb >= 0.45f
-                                            ) {
-                                                val confirmVec = DeepFaceEmbeddingHelper.extractHybridFaceVector(
-                                                    context, uprightBmp, face
-                                                )
-                                                if (confirmVec.size >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE &&
-                                                    FaceVectorHelper.isFaceMatch(enrolledVector, confirmVec)
-                                                ) {
-                                                    val finalScore = FaceVectorHelper.computeMatchScorePercent(
-                                                        enrolledVector, confirmVec
-                                                    )
-                                                    if (verifiedDispatched.compareAndSet(false, true)) {
-                                                        stage = VerifyStage.VERIFIED
-                                                        isMismatch = false
-                                                        statusText = "Xác thực Deep AI + Liveness thành công ($finalScore%)!"
-                                                        onVerified()
-                                                    }
-                                                } else {
-                                                    stage = VerifyStage.IDENTITY
-                                                    blinkClosedSeen = false
-                                                    consecutiveMatches = 0
-                                                    isMismatch = true
-                                                    statusText = "Khuôn mặt thay đổi hoặc không khớp sau chớp mắt — quét lại!"
-                                                }
-                                            }
-                                        }
-
-                                        VerifyStage.VERIFIED -> {}
+                                    } else {
+                                        consecutiveMatches = 0
+                                        isMismatch = true
+                                        statusText = "Khuôn mặt KHÔNG khớp hồ sơ Deep AI (độ khớp $score%)"
                                     }
                                 }
                         }
@@ -361,52 +296,22 @@ fun FaceVerifyDialog(
                         Spacer(Modifier.height(10.dp))
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val step1Done = stage != VerifyStage.IDENTITY
-                        Surface(
-                            color = if (step1Done) BankGreen.copy(0.85f) else Color.Black.copy(0.7f),
-                            shape = RoundedCornerShape(20.dp)
+                    Surface(
+                        color = if (matched) BankGreen.copy(0.85f) else Color.Black.copy(0.72f),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    if (step1Done) Icons.Default.CheckCircle else Icons.Default.Face,
-                                    null, tint = Color.White, modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("1. Deep AI 204D", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-
-                        val step2Done = stage == VerifyStage.VERIFIED
-                        Surface(
-                            color = when {
-                                step2Done -> BankGreen.copy(0.85f)
-                                stage == VerifyStage.BLINK_LIVENESS -> BankGold.copy(0.9f)
-                                else -> Color.Black.copy(0.55f)
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
-                            Row(
-                                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    if (step2Done) Icons.Default.CheckCircle else Icons.Default.RemoveRedEye,
-                                    null,
-                                    tint = if (stage == VerifyStage.BLINK_LIVENESS) BankBlueDark else Color.White,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    "2. Liveness chớp mắt",
-                                    color = if (stage == VerifyStage.BLINK_LIVENESS) BankBlueDark else Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                            Icon(Icons.Default.Face, null, tint = BankGold, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "Deep AI MobileFaceNet (204D)",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
 
@@ -419,9 +324,8 @@ fun FaceVerifyDialog(
                             .border(
                                 width = 4.dp,
                                 color = when {
-                                    stage == VerifyStage.VERIFIED -> BankGreen
+                                    matched -> BankGreen
                                     isMismatch -> BankRed
-                                    stage == VerifyStage.BLINK_LIVENESS -> BankGreen
                                     else -> BankGold
                                 },
                                 shape = CircleShape
@@ -437,10 +341,10 @@ fun FaceVerifyDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                if (stage == VerifyStage.BLINK_LIVENESS) Icons.Default.RemoveRedEye else Icons.Default.Face,
+                                Icons.Default.Face,
                                 null,
                                 tint = when {
-                                    stage == VerifyStage.VERIFIED || stage == VerifyStage.BLINK_LIVENESS -> BankGreen
+                                    matched -> BankGreen
                                     isMismatch -> Color(0xFFFCA5A5)
                                     else -> BankGold
                                 }

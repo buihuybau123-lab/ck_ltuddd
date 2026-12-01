@@ -37,6 +37,7 @@ import com.tdtu.bankingapp.util.PendingAction
 import com.tdtu.bankingapp.util.PendingTransactionHolder
 import com.tdtu.bankingapp.util.Result
 import com.tdtu.bankingapp.util.toVnd
+import com.tdtu.bankingapp.util.toVndWords
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -436,6 +437,16 @@ fun TransferScreen(
                 shape = RoundedCornerShape(14.dp),
                 singleLine = true, modifier = Modifier.fillMaxWidth()
             )
+
+            val parsedAmount = amount.toDoubleOrNull() ?: 0.0
+            if (parsedAmount > 0.0) {
+                Text(
+                    "Bằng chữ: ${parsedAmount.toVndWords()}",
+                    fontSize = 12.sp,
+                    color = BankBlue,
+                    fontWeight = FontWeight.Medium
+                )
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("100000" to "100K", "500000" to "500K", "1000000" to "1TR", "5000000" to "5TR").forEach { (valStr, label) ->

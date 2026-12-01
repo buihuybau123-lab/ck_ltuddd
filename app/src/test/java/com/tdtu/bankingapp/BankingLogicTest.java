@@ -55,6 +55,18 @@ public class BankingLogicTest {
     }
 
     @Test
+    public void amountToVietnameseWordsFormatsNumbersAccurately() {
+        assertEquals("Không đồng", BankingFormatters.amountToVietnameseWords(0.0));
+        assertEquals("Một trăm linh năm nghìn đồng", BankingFormatters.amountToVietnameseWords(105_000.0));
+        assertEquals(
+                "Năm triệu không trăm hai mươi mốt nghìn đồng",
+                BankingFormatters.amountToVietnameseWords(5_021_000.0)
+        );
+        assertEquals("Mười lăm triệu đồng", BankingFormatters.amountToVietnameseWords(15_000_000.0));
+        assertEquals("Một tỷ hai trăm triệu đồng", BankingFormatters.amountToVietnameseWords(1_200_000_000.0));
+    }
+
+    @Test
     public void generateOtpProduces6DigitNumericString() {
         for (int i = 0; i < 50; i++) {
             String otp = BankingFormatters.generateOtp();
@@ -163,10 +175,20 @@ public class BankingLogicTest {
         Transaction withdraw = new Transaction();
         withdraw.setType(TransactionType.WITHDRAWAL.name());
 
+        Transaction topup = new Transaction();
+        topup.setType(TransactionType.PHONE_TOPUP.name());
+
+        Transaction tuition = new Transaction();
+        tuition.setType(TransactionType.BILL_PAYMENT.name());
+        tuition.setToBankName("ĐH Tôn Đức Thắng");
+        tuition.setDescription("Đóng học phí TDTU");
+
         assertEquals(ExpenseCategory.TRANSFER, TransactionAnalyticsHelper.classifyExpenseCategory(transfer));
         assertEquals(ExpenseCategory.BILLS_TOPUP, TransactionAnalyticsHelper.classifyExpenseCategory(electric));
         assertEquals(ExpenseCategory.TRAVEL_SHOPPING, TransactionAnalyticsHelper.classifyExpenseCategory(movie));
         assertEquals(ExpenseCategory.WITHDRAW_OTHER, TransactionAnalyticsHelper.classifyExpenseCategory(withdraw));
+        assertEquals(ExpenseCategory.TELECOM_TOPUP, TransactionAnalyticsHelper.classifyExpenseCategory(topup));
+        assertEquals(ExpenseCategory.FINANCE_EDUCATION, TransactionAnalyticsHelper.classifyExpenseCategory(tuition));
     }
 
     @Test
@@ -221,8 +243,10 @@ public class BankingLogicTest {
         assertEquals(5_800_000.0, stats.getTotalIncoming(), 0.01);
         assertEquals(1_500_000.0, stats.getTotalOutgoing(), 0.01);
         assertEquals(2, stats.getCategoryTotals().size());
+        assertEquals(6, stats.getAllCategoryTotals().size());
         assertEquals(ExpenseCategory.TRANSFER, stats.getCategoryTotals().get(0).getCategory());
         assertEquals(1_200_000.0, stats.getCategoryTotals().get(0).getAmount(), 0.01);
+        assertEquals(1, stats.getCategoryTotals().get(0).getCount());
         assertEquals(ExpenseCategory.BILLS_TOPUP, stats.getCategoryTotals().get(1).getCategory());
         assertEquals(300_000.0, stats.getCategoryTotals().get(1).getAmount(), 0.01);
 
@@ -326,6 +350,7 @@ public class BankingLogicTest {
         assertEquals(6.0, bankStats.getAverageSavingRate(), 0.01);
         assertEquals(2, bankStats.getSuccessfulTxCount());
         assertEquals(7_000_000.0, bankStats.getTotalTxVolume(), 0.01);
+        assertEquals(6, bankStats.getTxSummaries().size());
     }
 
     @Test
@@ -354,7 +379,21 @@ public class BankingLogicTest {
 
         String summary = BankingNotificationHelper.buildTransferMessage(tx);
         assertTrue(summary.contains("1,500,000"));
+        assertTrue(summary.contains("Một triệu năm trăm nghìn đồng"));
         assertTrue(summary.contains("Nguyen Van B"));
+
+        Transaction incomingTx = new Transaction();
+        incomingTx.setAmount(2_000_000.0);
+        incomingTx.setSenderName("Tran Van A");
+        incomingTx.setFromAccountNumber("0968000111222");
+        incomingTx.setToAccountNumber("0968999888777");
+        incomingTx.setDescription("Tra tien ca phe");
+        incomingTx.setType(TransactionType.TRANSFER.name());
+
+        String incomingMsg = BankingNotificationHelper.buildIncomingMoneyMessage(incomingTx);
+        assertTrue(incomingMsg.contains("+2,000,000"));
+        assertTrue(incomingMsg.contains("Hai triệu đồng"));
+        assertTrue(incomingMsg.contains("Tran Van A"));
 
         BankingNotificationHelper.recordInAppNotification("Chuyển khoản thành công", summary);
         BankingNotificationHelper.recordInAppNotification("Đổi mật khẩu thành công", "Mật khẩu mạnh");

@@ -1,6 +1,5 @@
 package com.tdtu.bankingapp.presentation.chatbot
 
-import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -20,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -36,10 +36,11 @@ fun ChatbotScreen(
     val messages by viewModel.messages.collectAsState()
     val isTyping by viewModel.isTyping.collectAsState()
     val primaryAccountId by viewModel.primaryAccountId.collectAsState()
+    val apiStatus by viewModel.apiStatus.collectAsState()
+
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    // Auto-scroll to bottom including typing indicator
     LaunchedEffect(messages.size, isTyping) {
         val total = messages.size + if (isTyping) 1 else 0
         if (total > 0) {
@@ -47,8 +48,24 @@ fun ChatbotScreen(
         }
     }
 
-    // Quick suggestions
-    val suggestions = listOf("Chuyển khoản", "Thanh toán điện", "Chi nhánh gần đây", "Xem số dư")
+    val suggestions = listOf(
+        "Xem số dư & bằng chữ",
+        "Thống kê chi tiêu tháng",
+        "Chuyển khoản ngay",
+        "Thanh toán hóa đơn",
+        "Chi nhánh gần đây"
+    )
+
+    val statusDotColor = when {
+        apiStatus.isConnected -> BankGreen
+        apiStatus.isChecking -> BankGold
+        else -> BankRed
+    }
+    val statusText = when {
+        apiStatus.isConnected -> "Đã kết nối"
+        apiStatus.isChecking -> "Đang kiểm tra..."
+        else -> "Chưa kết nối"
+    }
 
     Scaffold(
         topBar = {
@@ -59,11 +76,30 @@ fun ChatbotScreen(
                             Modifier.size(36.dp).clip(CircleShape).background(BankGold),
                             Alignment.Center
                         ) { Icon(Icons.Default.SmartToy, null, tint = BankBlue, modifier = Modifier.size(20.dp)) }
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(10.dp))
                         Column {
-                            Text("TDTU Assistant", color = Color.White,
-                                fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text("Trợ lý AI thông minh", color = Color.White.copy(0.6f), fontSize = 10.sp)
+                            Text(
+                                "TDTU Assistant",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(statusDotColor)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    statusText,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 },
@@ -75,21 +111,17 @@ fun ChatbotScreen(
         },
         bottomBar = {
             Column {
-                // Quick suggestions
-                if (messages.size <= 1) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(suggestions) { suggestion ->
-                            SuggestionChip(
-                                onClick = { viewModel.sendMessage(suggestion) },
-                                label = { Text(suggestion, fontSize = 12.sp) }
-                            )
-                        }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(suggestions) { suggestion ->
+                        SuggestionChip(
+                            onClick = { viewModel.sendMessage(suggestion) },
+                            label = { Text(suggestion, fontSize = 12.sp) }
+                        )
                     }
                 }
-                // Input area
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(8.dp)
                         .navigationBarsPadding(),
@@ -98,7 +130,7 @@ fun ChatbotScreen(
                     OutlinedTextField(
                         value = inputText,
                         onValueChange = { inputText = it },
-                        placeholder = { Text("Nhập câu hỏi...") },
+                        placeholder = { Text("Nhập câu hỏi tài chính...") },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(24.dp),
                         maxLines = 4,
@@ -149,7 +181,6 @@ fun ChatbotScreen(
                 )
             }
 
-            // Typing indicator
             if (isTyping) {
                 item {
                     Row(verticalAlignment = Alignment.Bottom) {
@@ -163,11 +194,16 @@ fun ChatbotScreen(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
                             Row(Modifier.padding(12.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp, color = BankBlue)
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp, color = BankBlue
+                                )
                                 Spacer(Modifier.width(8.dp))
-                                Text("Đang soạn trả lời...", fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(0.5f))
+                                Text(
+                                    "Đang soạn trả lời...",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(0.5f)
+                                )
                             }
                         }
                     }
@@ -202,7 +238,7 @@ private fun ChatBubble(message: ChatMessage, onDeepLinkClick: (String) -> Unit) 
                     containerColor = if (message.isFromUser) BankBlue
                     else MaterialTheme.colorScheme.surface
                 ),
-                modifier = Modifier.widthIn(max = 280.dp)
+                modifier = Modifier.widthIn(max = 285.dp)
             ) {
                 Text(
                     text = message.content,
@@ -213,7 +249,6 @@ private fun ChatBubble(message: ChatMessage, onDeepLinkClick: (String) -> Unit) 
                 )
             }
 
-            // Deep link action button
             message.deepLink?.let { link ->
                 Spacer(Modifier.height(4.dp))
                 OutlinedButton(
@@ -222,8 +257,10 @@ private fun ChatBubble(message: ChatMessage, onDeepLinkClick: (String) -> Unit) 
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.height(32.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null,
-                        modifier = Modifier.size(14.dp), tint = BankBlue)
+                    Icon(
+                        Icons.AutoMirrored.Filled.OpenInNew, null,
+                        modifier = Modifier.size(14.dp), tint = BankBlue
+                    )
                     Spacer(Modifier.width(4.dp))
                     Text("Thực hiện ngay", fontSize = 12.sp, color = BankBlue)
                 }

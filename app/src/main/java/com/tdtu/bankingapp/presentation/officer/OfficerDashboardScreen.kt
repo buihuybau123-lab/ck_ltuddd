@@ -27,9 +27,11 @@ import com.tdtu.bankingapp.presentation.home.NotificationBellAction
 import com.tdtu.bankingapp.presentation.home.RequestNotificationPermissionOnce
 import com.tdtu.bankingapp.presentation.theme.*
 import com.tdtu.bankingapp.util.BankingNotificationHelper
+import com.tdtu.bankingapp.util.DeepFaceEmbeddingHelper
 import com.tdtu.bankingapp.util.Result
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper
 import com.tdtu.bankingapp.util.toVnd
+import com.tdtu.bankingapp.util.toVndWords
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.async
@@ -292,7 +294,7 @@ class OfficerViewModel @Inject constructor(
                     BankingNotificationHelper.notifyOperationSuccess(
                         appContext,
                         title,
-                        "${if (isDeposit) "+" else "-"}${amount.toVnd()} trên TK ${account.accountNumber}."
+                        "${if (isDeposit) "+" else "-"}${amount.toVnd()} (${amount.toVndWords()}) trên TK ${account.accountNumber}."
                     )
                     loadOfficerData()
                 }
@@ -463,7 +465,8 @@ fun OfficerDashboardScreen(
                                 cust.email.lowercase().contains(q) ||
                                 cust.phoneNumber.lowercase().contains(q) ||
                                 cust.nationalId.lowercase().contains(q)
-                            val hasFullBio = cust.isEkycVerified && cust.faceVector.isNotEmpty()
+                            val hasFullBio = cust.isEkycVerified &&
+                                cust.faceVector.size >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
                             val matchesKyc = when (kycFilter) {
                                 CustomerKycFilter.ALL -> true
                                 CustomerKycFilter.VERIFIED -> hasFullBio
@@ -506,7 +509,9 @@ fun OfficerDashboardScreen(
                             }
                             items(filteredCustomers, key = { it.uid }) { cust ->
                                 val custAccCount = uiState.allAccounts.count { it.userId == cust.uid }
-                                val hasFullBio = cust.isEkycVerified && cust.faceVector.isNotEmpty()
+                                val vecSize = cust.faceVector.size
+                                val hasFullBio = cust.isEkycVerified && vecSize >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
+                                val hasLegacyBio = cust.isEkycVerified && vecSize in 1 until DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
                                 ListItem(
                                     modifier = Modifier.clickable { viewingCustomer = cust },
                                     headlineContent = {
@@ -514,14 +519,26 @@ fun OfficerDashboardScreen(
                                             Text(cust.fullName, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, false))
                                             Spacer(Modifier.width(6.dp))
                                             Surface(
-                                                color = if (hasFullBio) BankGreen.copy(0.12f) else Color(0xFFFEF3C7),
+                                                color = when {
+                                                    hasFullBio -> BankGreen.copy(0.12f)
+                                                    hasLegacyBio -> Color(0xFFFEF3C7)
+                                                    else -> Color(0xFFFEE2E2)
+                                                },
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
                                                 Text(
-                                                    if (hasFullBio) "eKYC đủ" else "Cần eKYC",
+                                                    when {
+                                                        hasFullBio -> "Deep AI"
+                                                        hasLegacyBio -> "eKYC cũ"
+                                                        else -> "Cần eKYC"
+                                                    },
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = if (hasFullBio) BankGreen else Color(0xFFB45309),
+                                                    color = when {
+                                                        hasFullBio -> BankGreen
+                                                        hasLegacyBio -> Color(0xFFB45309)
+                                                        else -> BankRed
+                                                    },
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
@@ -834,7 +851,7 @@ fun OfficerDashboardScreen(
                     pendingVerify = PendingOfficerVerification(
                         customer = owner,
                         title = "$title • STK ${acc.accountNumber}",
-                        detail = "Số tiền: ${amount.toVnd()}",
+                        detail = "Số tiền: ${amount.toVnd()} (${amount.toVndWords()})",
                         onVerifiedExecute = { viewModel.performCounterTransaction(acc, isDeposit, amount) }
                     )
                 } else {

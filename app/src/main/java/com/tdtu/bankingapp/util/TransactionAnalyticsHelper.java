@@ -24,10 +24,12 @@ import java.util.Set;
 public final class TransactionAnalyticsHelper {
 
     public enum ExpenseCategory {
-        TRANSFER("Chuyển khoản", 0xFF3D5AFEL),
-        BILLS_TOPUP("Hóa đơn & ĐT", 0xFFF59E0BL),
-        TRAVEL_SHOPPING("Du lịch & Mua sắm", 0xFF10B981L),
-        WITHDRAW_OTHER("Rút tiền & Khác", 0xFFEF4444L);
+        TRANSFER("Chuyển trả / Chuyển đi", 0xFF3D5AFEL),
+        BILLS_TOPUP("Hóa đơn (Điện/Nước/Net)", 0xFFF59E0BL),
+        TELECOM_TOPUP("Nạp ĐT & Viễn thông", 0xFF10B981L),
+        TRAVEL_SHOPPING("Du lịch & Mua sắm", 0xFF0EA5E9L),
+        FINANCE_EDUCATION("Bảo hiểm, Học phí & Trả góp", 0xFF8B5CF6L),
+        WITHDRAW_OTHER("Rút tiền & Chi khác", 0xFFEF4444L);
 
         private final String label;
         private final long colorHex;
@@ -44,20 +46,28 @@ public final class TransactionAnalyticsHelper {
     public static final class CategoryAmount {
         private final ExpenseCategory category;
         private final double amount;
+        private final int count;
 
         public CategoryAmount(@NonNull ExpenseCategory category, double amount) {
+            this(category, amount, amount > 0.0 ? 1 : 0);
+        }
+
+        public CategoryAmount(@NonNull ExpenseCategory category, double amount, int count) {
             this.category = category;
             this.amount = amount;
+            this.count = count;
         }
 
         @NonNull public ExpenseCategory getCategory() { return category; }
         public double getAmount() { return amount; }
+        public int getCount() { return count; }
     }
 
     public static final class SpendingStats {
         private final double totalIncoming;
         private final double totalOutgoing;
         private final List<CategoryAmount> categoryTotals;
+        private final List<CategoryAmount> allCategoryTotals;
         private final int transferOutCount;
         private final double transferOutAmount;
         private final int transferInCount;
@@ -70,13 +80,14 @@ public final class TransactionAnalyticsHelper {
         private final double billsTopupAmount;
 
         public SpendingStats(double totalIncoming, double totalOutgoing, @NonNull List<CategoryAmount> categoryTotals) {
-            this(totalIncoming, totalOutgoing, categoryTotals, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0);
+            this(totalIncoming, totalOutgoing, categoryTotals, categoryTotals, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0);
         }
 
         public SpendingStats(
                 double totalIncoming,
                 double totalOutgoing,
                 @NonNull List<CategoryAmount> categoryTotals,
+                @NonNull List<CategoryAmount> allCategoryTotals,
                 int transferOutCount,
                 double transferOutAmount,
                 int transferInCount,
@@ -91,6 +102,7 @@ public final class TransactionAnalyticsHelper {
             this.totalIncoming = totalIncoming;
             this.totalOutgoing = totalOutgoing;
             this.categoryTotals = categoryTotals;
+            this.allCategoryTotals = allCategoryTotals;
             this.transferOutCount = transferOutCount;
             this.transferOutAmount = transferOutAmount;
             this.transferInCount = transferInCount;
@@ -106,6 +118,7 @@ public final class TransactionAnalyticsHelper {
         public double getTotalIncoming() { return totalIncoming; }
         public double getTotalOutgoing() { return totalOutgoing; }
         @NonNull public List<CategoryAmount> getCategoryTotals() { return categoryTotals; }
+        @NonNull public List<CategoryAmount> getAllCategoryTotals() { return allCategoryTotals; }
         public int getTransferOutCount() { return transferOutCount; }
         public double getTransferOutAmount() { return transferOutAmount; }
         public int getTransferInCount() { return transferInCount; }
@@ -216,18 +229,38 @@ public final class TransactionAnalyticsHelper {
             return ExpenseCategory.TRANSFER;
         }
         if (type == TransactionType.PHONE_TOPUP) {
-            return ExpenseCategory.BILLS_TOPUP;
+            return ExpenseCategory.TELECOM_TOPUP;
         }
+        String text = (tx.getToBankName() + " " + tx.getDescription()).toLowerCase(Locale.ROOT);
         if (type == TransactionType.BILL_PAYMENT) {
-            String text = (tx.getToBankName() + " " + tx.getDescription()).toLowerCase(Locale.ROOT);
             if (text.contains("máy bay") || text.contains("cgv") || text.contains("phim")
                     || text.contains("khách sạn") || text.contains("vinpearl")
-                    || text.contains("e-commerce") || text.contains("shopee") || text.contains("vnpay")) {
+                    || text.contains("agoda") || text.contains("booking")
+                    || text.contains("e-commerce") || text.contains("shopee")
+                    || text.contains("lazada") || text.contains("tiki") || text.contains("vnpay")) {
                 return ExpenseCategory.TRAVEL_SHOPPING;
+            }
+            if (text.contains("bảo hiểm") || text.contains("bảo việt") || text.contains("học phí")
+                    || text.contains("tdtu") || text.contains("tôn đức thắng")
+                    || text.contains("trả góp") || text.contains("trả nợ") || text.contains("vay")) {
+                return ExpenseCategory.FINANCE_EDUCATION;
             }
             return ExpenseCategory.BILLS_TOPUP;
         }
+        if (type == TransactionType.OTHER
+                && (text.contains("trả góp") || text.contains("trả nợ") || text.contains("vay"))) {
+            return ExpenseCategory.FINANCE_EDUCATION;
+        }
         return ExpenseCategory.WITHDRAW_OTHER;
+    }
+
+    @NonNull
+    private static List<CategoryAmount> buildEmptyAllCategories() {
+        List<CategoryAmount> list = new ArrayList<>();
+        for (ExpenseCategory cat : ExpenseCategory.values()) {
+            list.add(new CategoryAmount(cat, 0.0, 0));
+        }
+        return list;
     }
 
     @NonNull
@@ -236,7 +269,8 @@ public final class TransactionAnalyticsHelper {
             @NonNull Set<String> ownedAccountIds
     ) {
         if (ownedAccountIds.isEmpty()) {
-            return new SpendingStats(0.0, 0.0, Collections.emptyList());
+            return new SpendingStats(0.0, 0.0, Collections.emptyList(), buildEmptyAllCategories(),
+                    0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0, 0, 0.0);
         }
 
         // Deduplicate by txId cleanly without dropping distinct empty-id test mocks
@@ -264,6 +298,7 @@ public final class TransactionAnalyticsHelper {
         int billsTopupCount = 0;
         double billsTopupAmount = 0.0;
         Map<ExpenseCategory, Double> categorySums = new EnumMap<>(ExpenseCategory.class);
+        Map<ExpenseCategory, Integer> categoryCounts = new EnumMap<>(ExpenseCategory.class);
 
         for (Transaction tx : dedupMap.values()) {
             if (tx.toStatus() == TransactionStatus.FAILED) continue;
@@ -276,6 +311,8 @@ public final class TransactionAnalyticsHelper {
                 ExpenseCategory cat = classifyExpenseCategory(tx);
                 Double cur = categorySums.get(cat);
                 categorySums.put(cat, (cur != null ? cur : 0.0) + tx.getAmount());
+                Integer cnt = categoryCounts.get(cat);
+                categoryCounts.put(cat, (cnt != null ? cnt : 0) + 1);
             }
             if (isIncoming) {
                 totalIncoming += tx.getAmount();
@@ -303,10 +340,16 @@ public final class TransactionAnalyticsHelper {
         }
 
         List<CategoryAmount> categoryTotals = new ArrayList<>();
+        List<CategoryAmount> allCategoryTotals = new ArrayList<>();
         for (ExpenseCategory cat : ExpenseCategory.values()) {
-            Double amt = categorySums.get(cat);
-            if (amt != null && amt > 0.0) {
-                categoryTotals.add(new CategoryAmount(cat, amt));
+            Double amtObj = categorySums.get(cat);
+            Integer cntObj = categoryCounts.get(cat);
+            double amt = amtObj != null ? amtObj : 0.0;
+            int cnt = cntObj != null ? cntObj : 0;
+            CategoryAmount item = new CategoryAmount(cat, amt, cnt);
+            allCategoryTotals.add(item);
+            if (amt > 0.0) {
+                categoryTotals.add(item);
             }
         }
         categoryTotals.sort((a, b) -> Double.compare(b.getAmount(), a.getAmount()));
@@ -315,6 +358,7 @@ public final class TransactionAnalyticsHelper {
                 totalIncoming,
                 totalOutgoing,
                 categoryTotals,
+                allCategoryTotals,
                 transferOutCount,
                 transferOutAmount,
                 transferInCount,
@@ -383,8 +427,12 @@ public final class TransactionAnalyticsHelper {
         double depositVol = 0.0;
         int withdrawCount = 0;
         double withdrawVol = 0.0;
-        int utilityCount = 0;
-        double utilityVol = 0.0;
+        int billsCount = 0;
+        double billsVol = 0.0;
+        int telecomCount = 0;
+        double telecomVol = 0.0;
+        int lifestyleEduCount = 0;
+        double lifestyleEduVol = 0.0;
 
         for (Transaction tx : transactions) {
             if (tx.toStatus() != TransactionStatus.SUCCESS) continue;
@@ -400,17 +448,31 @@ public final class TransactionAnalyticsHelper {
             } else if (tt == TransactionType.WITHDRAWAL) {
                 withdrawCount++;
                 withdrawVol += tx.getAmount();
-            } else if (tt == TransactionType.BILL_PAYMENT || tt == TransactionType.PHONE_TOPUP) {
-                utilityCount++;
-                utilityVol += tx.getAmount();
+            } else if (tt == TransactionType.PHONE_TOPUP) {
+                telecomCount++;
+                telecomVol += tx.getAmount();
+            } else if (tt == TransactionType.BILL_PAYMENT) {
+                ExpenseCategory cat = classifyExpenseCategory(tx);
+                if (cat == ExpenseCategory.TRAVEL_SHOPPING || cat == ExpenseCategory.FINANCE_EDUCATION) {
+                    lifestyleEduCount++;
+                    lifestyleEduVol += tx.getAmount();
+                } else {
+                    billsCount++;
+                    billsVol += tx.getAmount();
+                }
+            } else {
+                lifestyleEduCount++;
+                lifestyleEduVol += tx.getAmount();
             }
         }
 
         List<OfficerTxSummary> summaries = Arrays.asList(
-                new OfficerTxSummary("Chuyển khoản", transferCount, transferVol, 0xFF3D5AFEL),
+                new OfficerTxSummary("Chuyển trả / Chuyển khoản", transferCount, transferVol, 0xFF3D5AFEL),
                 new OfficerTxSummary("Nạp tiền / Giải ngân", depositCount, depositVol, 0xFF10B981L),
                 new OfficerTxSummary("Rút tiền", withdrawCount, withdrawVol, 0xFFEF4444L),
-                new OfficerTxSummary("Hóa đơn & ĐT", utilityCount, utilityVol, 0xFFF59E0BL)
+                new OfficerTxSummary("Hóa đơn (Điện/Nước/Net)", billsCount, billsVol, 0xFFF59E0BL),
+                new OfficerTxSummary("Nạp ĐT & Viễn thông", telecomCount, telecomVol, 0xFF16A34AL),
+                new OfficerTxSummary("Du lịch, Mua sắm & Học phí", lifestyleEduCount, lifestyleEduVol, 0xFF8B5CF6L)
         );
 
         return new OfficerBankStats(

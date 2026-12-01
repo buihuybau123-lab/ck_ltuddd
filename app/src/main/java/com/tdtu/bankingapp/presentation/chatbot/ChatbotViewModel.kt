@@ -3,6 +3,7 @@ package com.tdtu.bankingapp.presentation.chatbot
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
 import com.tdtu.bankingapp.BuildConfig
 import com.tdtu.bankingapp.data.model.Account
 import com.tdtu.bankingapp.data.model.AccountType
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -63,6 +65,7 @@ private data class AccountScopedContext(
 @HiltViewModel
 class ChatbotViewModel @Inject constructor(
     private val auth: FirebaseAuth,
+    private val firestore: FirebaseFirestore,
     private val accountRepository: AccountRepository
 ) : ViewModel() {
 
@@ -111,19 +114,55 @@ class ChatbotViewModel @Inject constructor(
 
     private var contextLoadJob: Job? = null
 
+    @Volatile
+    private var cachedRemoteApiKey: String = ""
+    @Volatile
+    private var lastWorkingKey: String? = null
+    @Volatile
+    private var hasLoadedRemoteConfig: Boolean = false
+
     init {
         contextLoadJob = loadUserBankingContext()
         checkApiConnection()
     }
 
-    private fun checkApiConnection() {
-        val apiKey = BuildConfig.GEMINI_API_KEY.trim()
-        if (apiKey.isEmpty()) {
-            _apiStatus.value = ChatbotApiStatus(isConnected = false, isChecking = false)
-            return
+    /**
+     * Resolves candidate Gemini API keys from Firestore shared config (`app_config/chatbot`)
+     * and local build config (`BuildConfig.GEMINI_API_KEY`) without hardcoding secrets in Git.
+     */
+    private suspend fun resolveCandidateApiKeys(): List<String> {
+        val localKey = BuildConfig.GEMINI_API_KEY.trim().trim('"', '\'')
+        if ((!hasLoadedRemoteConfig || (cachedRemoteApiKey.isEmpty() && localKey.isEmpty()))
+            && auth.currentUser != null
+        ) {
+            try {
+                val doc = firestore.collection("app_config").document("chatbot").get().await()
+                val remote = (doc.getString("geminiApiKey") ?: doc.getString("apiKey") ?: "")
+                    .trim().trim('"', '\'')
+                if (remote.isNotEmpty()) {
+                    cachedRemoteApiKey = remote
+                }
+                if (remote.isNotEmpty() || localKey.isNotEmpty()) {
+                    hasLoadedRemoteConfig = true
+                }
+            } catch (_: Exception) {
+                // Keep working with BuildConfig key if offline or remote config is not set.
+            }
         }
+        return listOfNotNull(lastWorkingKey, cachedRemoteApiKey, localKey)
+            .map { it.trim().trim('"', '\'') }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    private fun checkApiConnection() {
         _apiStatus.value = ChatbotApiStatus(isConnected = false, isChecking = true)
         viewModelScope.launch {
+            val candidateKeys = resolveCandidateApiKeys()
+            if (candidateKeys.isEmpty()) {
+                _apiStatus.value = ChatbotApiStatus(isConnected = false, isChecking = false)
+                return@launch
+            }
             val probePayload = JSONObject().apply {
                 put("contents", JSONArray().apply {
                     put(JSONObject().apply {
@@ -136,7 +175,7 @@ class ChatbotViewModel @Inject constructor(
                 put("generationConfig", JSONObject().put("maxOutputTokens", 64))
             }.toString()
 
-            val reply = callGeminiEndpoint(apiKey, probePayload)
+            val reply = callGeminiWithCandidateKeys(candidateKeys, probePayload)
             _apiStatus.value = ChatbotApiStatus(
                 isConnected = reply != null,
                 isChecking = false
@@ -367,33 +406,36 @@ class ChatbotViewModel @Inject constructor(
         }
     }
 
-    /** Calls configured Gemini models in priority order and returns generated text, or null on failure. */
-    private suspend fun callGeminiEndpoint(apiKey: String, payloadJson: String): String? =
+    /** Tries resolved candidate keys and configured Gemini models in order until one succeeds. */
+    private suspend fun callGeminiWithCandidateKeys(candidateKeys: List<String>, payloadJson: String): String? =
         withContext(Dispatchers.IO) {
             val mediaType = "application/json; charset=utf-8".toMediaType()
-            for (model in geminiModels) {
-                try {
-                    val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-                    val req = Request.Builder()
-                        .url(url)
-                        .post(payloadJson.toRequestBody(mediaType))
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val rawBody = resp.body?.string().orEmpty()
-                            val text = JSONObject(rawBody).optJSONArray("candidates")
-                                ?.optJSONObject(0)
-                                ?.optJSONObject("content")
-                                ?.optJSONArray("parts")
-                                ?.optJSONObject(0)
-                                ?.optString("text")
-                            if (!text.isNullOrBlank()) {
-                                return@withContext text
+            for (apiKey in candidateKeys) {
+                for (model in geminiModels) {
+                    try {
+                        val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+                        val req = Request.Builder()
+                            .url(url)
+                            .post(payloadJson.toRequestBody(mediaType))
+                            .build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val rawBody = resp.body?.string().orEmpty()
+                                val text = JSONObject(rawBody).optJSONArray("candidates")
+                                    ?.optJSONObject(0)
+                                    ?.optJSONObject("content")
+                                    ?.optJSONArray("parts")
+                                    ?.optJSONObject(0)
+                                    ?.optString("text")
+                                if (!text.isNullOrBlank()) {
+                                    lastWorkingKey = apiKey
+                                    return@withContext text
+                                }
                             }
                         }
+                    } catch (_: Exception) {
+                        // Try next fallback model or candidate key cleanly.
                     }
-                } catch (_: Exception) {
-                    // Try next fallback model or fall back cleanly without exposing errors.
                 }
             }
             null
@@ -403,8 +445,8 @@ class ChatbotViewModel @Inject constructor(
         userInput: String,
         priorHistory: List<ChatMessage>
     ): String {
-        val apiKey = BuildConfig.GEMINI_API_KEY.trim()
-        if (apiKey.isEmpty()) {
+        val candidateKeys = resolveCandidateApiKeys()
+        if (candidateKeys.isEmpty()) {
             _apiStatus.value = ChatbotApiStatus(isConnected = false, isChecking = false)
             return getFallbackResponse(userInput)
         }
@@ -439,7 +481,7 @@ class ChatbotViewModel @Inject constructor(
             })
         }.toString()
 
-        val reply = callGeminiEndpoint(apiKey, payload)
+        val reply = callGeminiWithCandidateKeys(candidateKeys, payload)
         if (!reply.isNullOrBlank()) {
             _apiStatus.value = ChatbotApiStatus(isConnected = true, isChecking = false)
             return reply

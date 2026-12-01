@@ -117,21 +117,26 @@ fun FaceEnrollmentCameraPanel(
                     faceValid = false
                     statusText = "Không phát hiện khuôn mặt. Hãy xoay/lật ảnh hoặc chụp lại rõ mặt!"
                     onResultChanged(null, emptyList(), false)
-                } else if (abs(first.headEulerAngleY) > 20f || abs(first.headEulerAngleZ) > 20f) {
+                } else if (abs(first.headEulerAngleY) > 24f || abs(first.headEulerAngleZ) > 24f) {
                     isAnalyzing = false
                     faceValid = false
-                    statusText = "Khuôn mặt đang nghiêng/xoay. Hãy thử 'Xoay 90°' hoặc chụp thẳng mặt!"
+                    statusText = "Khuôn mặt hơi nghiêng. Hãy thử 'Xoay 90°' hoặc giữ thẳng mặt!"
+                    onResultChanged(null, emptyList(), false)
+                } else if (first.boundingBox.width() < bmp.width * 0.14f) {
+                    isAnalyzing = false
+                    faceValid = false
+                    statusText = "Khuôn mặt hơi nhỏ — hãy đưa camera lại gần hơn chút!"
                     onResultChanged(null, emptyList(), false)
                 } else {
-                    val vec = DeepFaceEmbeddingHelper.extractHybridFaceVector(context, bmp, first)
+                    val vec = DeepFaceEmbeddingHelper.extractEnrollmentHybridVector(context, bmp, first)
                     isAnalyzing = false
                     if (vec.size < DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE) {
                         faceValid = false
-                        statusText = "Chưa trích xuất đủ đặc trưng Deep AI — hãy chụp thẳng mặt rõ nét đủ sáng!"
+                        statusText = "Chưa trích xuất đủ đặc trưng Deep AI — hãy chụp rõ mặt đủ sáng!"
                         onResultChanged(null, emptyList(), false)
                     } else {
                         faceValid = true
-                        statusText = "Đã lưu đặc trưng Deep AI MobileFaceNet (${vec.size} chiều)"
+                        statusText = "Đã chuẩn hóa mẫu khuôn mặt đa tỉ lệ (${vec.size} chiều)"
                         val bytes = FaceVectorHelper.bitmapToJpegBytes(
                             FaceVectorHelper.centerCropSquare(bmp, 480),
                             88

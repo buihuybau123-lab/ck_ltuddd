@@ -61,6 +61,17 @@ public class Account {
         return 0.0;
     }
 
+    /** Returns the account creation epoch millis, falling back to savingStartDate if createdAt is missing. */
+    public long resolveOpenedAtMillis() {
+        if (createdAt != null) {
+            return createdAt.toDate().getTime();
+        }
+        if (savingStartDate != null) {
+            return savingStartDate.toDate().getTime();
+        }
+        return 0L;
+    }
+
     public String getAccountId() { return accountId; }
     public void setAccountId(String accountId) { this.accountId = accountId != null ? accountId : ""; }
 

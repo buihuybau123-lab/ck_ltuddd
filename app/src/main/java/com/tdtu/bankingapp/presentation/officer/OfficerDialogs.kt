@@ -910,6 +910,14 @@ fun CustomerAccountsSheetDialog(
                                     Text(acc.balance.toVnd(), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
                                 Text("STK: ${acc.accountNumber}", fontSize = 11.sp, color = BankTextMuted)
+                                Text(
+                                    BankingFormatters.formatAccountActivityLine(
+                                        acc.resolveOpenedAtMillis(),
+                                        System.currentTimeMillis()
+                                    ),
+                                    fontSize = 11.sp,
+                                    color = BankTextMuted
+                                )
                                 if (acc.balance > 0.0) {
                                     Text("Bằng chữ: ${acc.balance.toVndWords()}", fontSize = 10.sp, color = BankTextMuted)
                                 }

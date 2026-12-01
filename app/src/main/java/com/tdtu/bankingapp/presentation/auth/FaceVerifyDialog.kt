@@ -66,9 +66,10 @@ fun FaceVerifyDialog(
         )
     }
     var useFrontCamera by remember { mutableStateOf(true) }
-    var statusText by remember { mutableStateOf("Đưa khuôn mặt nhìn thẳng vào khung tròn để quét Deep AI...") }
+    var statusText by remember { mutableStateOf("Đưa khuôn mặt nhìn vào khung tròn để quét Deep AI...") }
     var isMismatch by remember { mutableStateOf(false) }
-    var consecutiveMatches by remember { mutableIntStateOf(0) }
+    var matchCredits by remember { mutableIntStateOf(0) }
+    var mismatchStreak by remember { mutableIntStateOf(0) }
     var matched by remember { mutableStateOf(false) }
 
     val hasDeepEnrolledProfile = enrolledVector.size >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
@@ -159,10 +160,11 @@ fun FaceVerifyDialog(
                 }
 
                 LaunchedEffect(useFrontCamera) {
-                    consecutiveMatches = 0
+                    matchCredits = 0
+                    mismatchStreak = 0
                     isMismatch = false
                     matched = false
-                    statusText = "Đưa khuôn mặt nhìn thẳng vào khung tròn để quét Deep AI..."
+                    statusText = "Đưa khuôn mặt nhìn vào khung tròn để quét Deep AI..."
 
                     val providerFuture = ProcessCameraProvider.getInstance(context)
                     providerFuture.addListener({
@@ -202,56 +204,84 @@ fun FaceVerifyDialog(
                                     if (verifiedDispatched.get()) return@addOnSuccessListener
                                     val face = faces.firstOrNull()
                                     if (face == null) {
-                                        consecutiveMatches = 0
+                                        matchCredits = (matchCredits - 1).coerceAtLeast(0)
+                                        mismatchStreak = 0
                                         isMismatch = false
-                                        statusText = "Không thấy khuôn mặt — giữ camera thẳng"
+                                        statusText = "Không thấy khuôn mặt — đưa mặt vào giữa khung tròn"
+                                        return@addOnSuccessListener
+                                    }
+
+                                    val minDim = minOf(uprightBmp.width, uprightBmp.height)
+                                    if (face.boundingBox.width() < minDim * 0.16f) {
+                                        matchCredits = (matchCredits - 1).coerceAtLeast(0)
+                                        mismatchStreak = 0
+                                        isMismatch = false
+                                        statusText = "Hãy đưa mặt lại gần camera hơn chút"
                                         return@addOnSuccessListener
                                     }
 
                                     val yaw = abs(face.headEulerAngleY)
                                     val roll = abs(face.headEulerAngleZ)
-                                    if (yaw > 18f || roll > 18f) {
-                                        consecutiveMatches = 0
+                                    if (yaw > 26f || roll > 26f) {
+                                        matchCredits = (matchCredits - 1).coerceAtLeast(0)
+                                        mismatchStreak = 0
                                         isMismatch = false
-                                        statusText = "Hãy nhìn thẳng trực diện vào camera"
+                                        statusText = "Hơi nghiêng — giữ khuôn mặt nhìn hướng về camera"
                                         return@addOnSuccessListener
                                     }
 
                                     val leftEyeProb = face.leftEyeOpenProbability ?: 1f
                                     val rightEyeProb = face.rightEyeOpenProbability ?: 1f
-                                    if (leftEyeProb < 0.35f && rightEyeProb < 0.35f) {
-                                        consecutiveMatches = 0
+                                    if (leftEyeProb < 0.22f && rightEyeProb < 0.22f) {
+                                        mismatchStreak = 0
                                         isMismatch = false
-                                        statusText = "Vui lòng mở mắt rõ nhìn thẳng vào camera"
+                                        statusText = "Mở mắt nhẹ nhìn về camera nhé"
                                         return@addOnSuccessListener
                                     }
 
-                                    val candidateVec = DeepFaceEmbeddingHelper.extractHybridFaceVector(
+                                    val candidates = DeepFaceEmbeddingHelper.extractVerificationCandidates(
                                         context, uprightBmp, face
                                     )
-                                    if (candidateVec.size < DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE) {
-                                        consecutiveMatches = 0
+                                    if (candidates.isEmpty()) {
                                         isMismatch = false
-                                        statusText = "Chưa đủ điểm đặc trưng — giữ khuôn mặt đủ sáng"
+                                        statusText = "Đang lấy nét khuôn mặt — giữ ổn định nhẹ..."
                                         return@addOnSuccessListener
                                     }
 
-                                    val score = FaceVectorHelper.computeMatchScorePercent(enrolledVector, candidateVec)
-                                    if (FaceVectorHelper.isFaceMatch(enrolledVector, candidateVec)) {
+                                    val bestCandidate = candidates.maxByOrNull { cand ->
+                                        FaceVectorHelper.computeMatchScorePercent(enrolledVector, cand)
+                                    } ?: candidates.first()
+                                    val bestScore = FaceVectorHelper.computeMatchScorePercent(enrolledVector, bestCandidate)
+                                    val isPassed = candidates.any { cand -> FaceVectorHelper.isFaceMatch(enrolledVector, cand) }
+
+                                    if (isPassed) {
                                         isMismatch = false
-                                        val nextStreak = consecutiveMatches + 1
-                                        consecutiveMatches = nextStreak
-                                        if (nextStreak >= 2 && verifiedDispatched.compareAndSet(false, true)) {
+                                        mismatchStreak = 0
+                                        val increment = if (bestScore >= 78) 2 else 1
+                                        val nextCredits = matchCredits + increment
+                                        matchCredits = nextCredits
+                                        if (nextCredits >= 2 && verifiedDispatched.compareAndSet(false, true)) {
                                             matched = true
-                                            statusText = "Khuôn mặt trùng khớp Deep AI ($score%) — Đã xác thực!"
+                                            statusText = "Khuôn mặt trùng khớp Deep AI ($bestScore%) — Đã xác thực!"
                                             onVerified()
                                         } else {
-                                            statusText = "Đang xác nhận Deep AI ($nextStreak/2 • $score%)..."
+                                            statusText = "Đang xác nhận Deep AI ($nextCredits/2 • $bestScore%)..."
                                         }
                                     } else {
-                                        consecutiveMatches = 0
-                                        isMismatch = true
-                                        statusText = "Khuôn mặt KHÔNG khớp hồ sơ Deep AI (độ khớp $score%)"
+                                        matchCredits = (matchCredits - 1).coerceAtLeast(0)
+                                        mismatchStreak += 1
+                                        if (mismatchStreak >= 3) {
+                                            isMismatch = true
+                                            statusText = "Khuôn mặt chưa khớp hồ sơ Deep AI (độ khớp $bestScore%)"
+                                        } else {
+                                            isMismatch = false
+                                            statusText = "Đang so khớp khuôn mặt ($bestScore%)..."
+                                        }
+                                    }
+                                }
+                                .addOnCompleteListener {
+                                    if (!uprightBmp.isRecycled) {
+                                        uprightBmp.recycle()
                                     }
                                 }
                         }

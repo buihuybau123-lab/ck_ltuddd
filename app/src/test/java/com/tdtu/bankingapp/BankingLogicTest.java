@@ -19,10 +19,14 @@ import com.tdtu.bankingapp.util.TransactionAnalyticsHelper;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.ExpenseCategory;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.OfficerBankStats;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.SpendingStats;
+import com.google.firebase.Timestamp;
 import org.junit.Test;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -444,5 +448,79 @@ public class BankingLogicTest {
         assertEquals(0.0, savingStats.getTotalOutgoing(), 0.01);
         assertEquals(1, savingStats.getTransferInCount());
         assertEquals(1, savingStats.getDepositCount());
+    }
+
+    @Test
+    public void accountOpenedDateAndActiveDaysCalculateAccurately() {
+        ZoneId utc = ZoneId.of("UTC");
+        long opened = Instant.parse("2026-11-17T08:30:00Z").toEpochMilli();
+        long sameDayLater = Instant.parse("2026-11-17T22:15:00Z").toEpochMilli();
+        long after15Days = Instant.parse("2026-12-02T01:00:00Z").toEpochMilli();
+
+        assertEquals("17/11/2026", BankingFormatters.formatOpenedDate(opened, utc));
+        assertEquals("--", BankingFormatters.formatOpenedDate(0L, utc));
+        assertEquals(0L, BankingFormatters.calculateActiveDays(opened, sameDayLater, utc));
+        assertEquals(15L, BankingFormatters.calculateActiveDays(opened, after15Days, utc));
+        assertEquals("Hôm nay (0 ngày)", BankingFormatters.formatActiveDaysLabel(0L));
+        assertEquals("15 ngày", BankingFormatters.formatActiveDaysLabel(15L));
+
+        Account savingFallback = new Account();
+        savingFallback.setCreatedAt(new Timestamp(new Date(opened)));
+        assertEquals(opened, savingFallback.resolveOpenedAtMillis());
+    }
+
+    @Test
+    public void faceVerificationAllowsNaturalPoseAndExpressionVariationsWhileRejectingImposters() {
+        List<Double> enrolledGeo = Arrays.asList(0.02, 0.42, -0.01, 0.78, 0.72, 0.36, 0.80, 0.82, 2.05, 1.24, 0.92, 1.32);
+        List<Double> smileGeo = Arrays.asList(0.07, 0.48, 0.04, 0.72, 0.84, 0.32, 0.89, 0.91, 2.43, 1.38, 1.29, 1.62);
+
+        List<Double> mirrored = FaceVectorHelper.mirrorGeometricVector(enrolledGeo);
+        assertEquals(-0.02, mirrored.get(0), 0.0001);
+        assertEquals(0.01, mirrored.get(2), 0.0001);
+        assertEquals(0.82, mirrored.get(6), 0.0001);
+        assertEquals(0.80, mirrored.get(7), 0.0001);
+
+        double[] u = new double[192];
+        double[] orth = new double[192];
+        double normU = 0.0;
+        for (int i = 0; i < 192; i++) {
+            u[i] = Math.sin(i * 0.37 + 0.5);
+            normU += u[i] * u[i];
+            orth[i] = Math.cos(i * 1.73 - 0.9);
+        }
+        normU = Math.sqrt(normU);
+        double dotUO = 0.0;
+        for (int i = 0; i < 192; i++) {
+            u[i] /= normU;
+            dotUO += u[i] * orth[i];
+        }
+        double normO = 0.0;
+        for (int i = 0; i < 192; i++) {
+            orth[i] -= dotUO * u[i];
+            normO += orth[i] * orth[i];
+        }
+        normO = Math.sqrt(normO);
+        for (int i = 0; i < 192; i++) {
+            orth[i] /= normO;
+        }
+
+        List<Double> enrolled = new ArrayList<>(enrolledGeo);
+        List<Double> naturalSamePerson = new ArrayList<>(smileGeo);
+        List<Double> stranger = new ArrayList<>(enrolledGeo);
+
+        double cosSame = 0.65;
+        double sinSame = Math.sqrt(1.0 - cosSame * cosSame);
+        double cosStranger = 0.42;
+        double sinStranger = Math.sqrt(1.0 - cosStranger * cosStranger);
+
+        for (int i = 0; i < 192; i++) {
+            enrolled.add(u[i]);
+            naturalSamePerson.add(cosSame * u[i] + sinSame * orth[i]);
+            stranger.add(cosStranger * u[i] + sinStranger * orth[i]);
+        }
+
+        assertTrue(FaceVectorHelper.isFaceMatch(enrolled, naturalSamePerson));
+        assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, naturalSamePerson) >= 70);
+        assertFalse(FaceVectorHelper.isFaceMatch(enrolled, stranger));
     }
 }

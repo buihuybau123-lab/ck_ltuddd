@@ -25,9 +25,13 @@ public final class FaceVectorHelper {
 
     public static final int MIN_FEATURE_COUNT = 12;
     public static final int MIN_DEEP_HYBRID_COUNT = 204;
-    private static final double MIN_DEEP_COSINE = 0.70;
-    private static final double MAX_GEOMETRIC_SANITY_RMSE = 0.14;
-    private static final double MAX_GEOMETRIC_SANITY_DIFF = 0.30;
+    private static final int CORE_GEO_COUNT = 8;
+    private static final double MIN_DEEP_COSINE = 0.58;
+    private static final double HIGH_CONFIDENCE_COSINE = 0.72;
+    private static final double MAX_CORE_GEO_RMSE = 0.25;
+    private static final double MAX_CORE_GEO_DIFF = 0.48;
+    private static final double MAX_EXPR_GEO_DIFF = 0.75;
+    private static final double MAX_HIGH_CONF_GEO_RMSE = 0.36;
 
     private FaceVectorHelper() {
     }
@@ -169,19 +173,38 @@ public final class FaceVectorHelper {
     }
 
     /**
+     * Returns a horizontally mirrored copy of a canonical 12-D geometry vector so front-camera
+     * still-vs-preview mirror orientation differences do not break matching.
+     */
+    @NonNull
+    public static List<Double> mirrorGeometricVector(@NonNull List<Double> geo) {
+        if (geo.size() < MIN_FEATURE_COUNT) {
+            return Collections.emptyList();
+        }
+        java.util.ArrayList<Double> out = new java.util.ArrayList<>(geo);
+        // Indices 0 (noseUV.u) and 2 (mouthCenterU) flip horizontally across the eye midline
+        out.set(0, -geo.get(0));
+        out.set(2, -geo.get(2));
+        // Swap left-eye-to-mouth-left (6) and right-eye-to-mouth-right (7)
+        out.set(6, geo.get(7));
+        out.set(7, geo.get(6));
+        return out;
+    }
+
+    /**
      * Computes calibrated 0..100 match confidence combining MobileFaceNet 192-D neural cosine
-     * similarity with 12-D eye-aligned facial geometry sanity.
+     * similarity with core eye-aligned facial geometry stability.
      */
     public static int computeMatchScorePercent(@NonNull List<Double> enrolled, @NonNull List<Double> candidate) {
         if (enrolled.size() < MIN_DEEP_HYBRID_COUNT || enrolled.size() != candidate.size()) {
             return 0;
         }
-        double[] geoStats = computeGeometricError(enrolled, candidate);
-        double geoRmse = geoStats[0];
+        double[] geoStats = computeGeometricStats(enrolled, candidate);
+        double coreRmse = geoStats[0];
         double deepCos = computeDeepCosineSimilarity(enrolled, candidate);
 
-        double neuralScore = Math.max(0.0, Math.min(1.0, (deepCos - 0.25) / 0.65));
-        double geoScore = Math.max(0.0, 1.0 - (geoRmse / 0.30));
+        double neuralScore = Math.max(0.0, Math.min(1.0, (deepCos - 0.22) / 0.56));
+        double geoScore = Math.max(0.0, 1.0 - (coreRmse / 0.45));
         double combined = 0.85 * neuralScore + 0.15 * geoScore;
         return (int) Math.round(Math.max(0.0, Math.min(100.0, combined * 100.0)));
     }
@@ -192,25 +215,42 @@ public final class FaceVectorHelper {
                 || enrolled.size() != candidate.size()) {
             return false;
         }
-        double[] geoStats = computeGeometricError(enrolled, candidate);
-        double geoRmse = geoStats[0];
-        double geoMaxDiff = geoStats[1];
-        if (geoRmse > MAX_GEOMETRIC_SANITY_RMSE || geoMaxDiff > MAX_GEOMETRIC_SANITY_DIFF) {
+        double deepCos = computeDeepCosineSimilarity(enrolled, candidate);
+        if (deepCos < MIN_DEEP_COSINE) {
             return false;
         }
-        double deepCos = computeDeepCosineSimilarity(enrolled, candidate);
-        return deepCos >= MIN_DEEP_COSINE;
+        double[] geoStats = computeGeometricStats(enrolled, candidate);
+        double coreRmse = geoStats[0];
+        double coreMaxDiff = geoStats[1];
+        double exprMaxDiff = geoStats[2];
+
+        // Strong neural match tolerates wider smiles/head tilt while blocking impossible face geometry
+        if (deepCos >= HIGH_CONFIDENCE_COSINE) {
+            return coreRmse <= MAX_HIGH_CONF_GEO_RMSE;
+        }
+        return coreRmse <= MAX_CORE_GEO_RMSE
+                && coreMaxDiff <= MAX_CORE_GEO_DIFF
+                && exprMaxDiff <= MAX_EXPR_GEO_DIFF;
     }
 
-    private static double[] computeGeometricError(@NonNull List<Double> enrolled, @NonNull List<Double> candidate) {
-        double sumSq = 0.0;
-        double maxDiff = 0.0;
+    /**
+     * Computes [coreRmse(0..7), coreMaxDiff(0..7), exprMaxDiff(8..11)] so natural smiling or
+     * bounding-box shifts in indices 8..11 do not falsely lock out the account owner.
+     */
+    private static double[] computeGeometricStats(@NonNull List<Double> enrolled, @NonNull List<Double> candidate) {
+        double coreSumSq = 0.0;
+        double coreMaxDiff = 0.0;
+        double exprMaxDiff = 0.0;
         for (int i = 0; i < MIN_FEATURE_COUNT; i++) {
             double diff = Math.abs(enrolled.get(i) - candidate.get(i));
-            if (diff > maxDiff) maxDiff = diff;
-            sumSq += diff * diff;
+            if (i < CORE_GEO_COUNT) {
+                if (diff > coreMaxDiff) coreMaxDiff = diff;
+                coreSumSq += diff * diff;
+            } else {
+                if (diff > exprMaxDiff) exprMaxDiff = diff;
+            }
         }
-        return new double[]{Math.sqrt(sumSq / MIN_FEATURE_COUNT), maxDiff};
+        return new double[]{Math.sqrt(coreSumSq / CORE_GEO_COUNT), coreMaxDiff, exprMaxDiff};
     }
 
     @Nullable

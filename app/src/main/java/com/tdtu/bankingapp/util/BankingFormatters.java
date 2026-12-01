@@ -3,6 +3,11 @@ package com.tdtu.bankingapp.util;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import java.security.SecureRandom;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -155,5 +160,51 @@ public final class BankingFormatters {
     public static String generateOtp() {
         int code = 100000 + RANDOM.nextInt(900000);
         return String.valueOf(code);
+    }
+
+    private static final DateTimeFormatter OPENED_DATE_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+
+    @NonNull
+    public static String formatOpenedDate(long openedAtMillis) {
+        return formatOpenedDate(openedAtMillis, ZoneId.systemDefault());
+    }
+
+    @NonNull
+    public static String formatOpenedDate(long openedAtMillis, @NonNull ZoneId zone) {
+        if (openedAtMillis <= 0L) {
+            return "--";
+        }
+        LocalDate date = Instant.ofEpochMilli(openedAtMillis).atZone(zone).toLocalDate();
+        return OPENED_DATE_FMT.format(date);
+    }
+
+    public static long calculateActiveDays(long openedAtMillis, long nowMillis) {
+        return calculateActiveDays(openedAtMillis, nowMillis, ZoneId.systemDefault());
+    }
+
+    public static long calculateActiveDays(long openedAtMillis, long nowMillis, @NonNull ZoneId zone) {
+        if (openedAtMillis <= 0L || nowMillis < openedAtMillis) {
+            return 0L;
+        }
+        LocalDate start = Instant.ofEpochMilli(openedAtMillis).atZone(zone).toLocalDate();
+        LocalDate end = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate();
+        return Math.max(0L, ChronoUnit.DAYS.between(start, end));
+    }
+
+    @NonNull
+    public static String formatActiveDaysLabel(long activeDays) {
+        if (activeDays <= 0L) {
+            return "Hôm nay (0 ngày)";
+        }
+        return activeDays + " ngày";
+    }
+
+    @NonNull
+    public static String formatAccountActivityLine(long openedAtMillis, long nowMillis) {
+        if (openedAtMillis <= 0L) {
+            return "Ngày mở: Chưa ghi nhận";
+        }
+        long days = calculateActiveDays(openedAtMillis, nowMillis);
+        return "Ngày mở: " + formatOpenedDate(openedAtMillis) + " • Hoạt động: " + formatActiveDaysLabel(days);
     }
 }

@@ -26,6 +26,7 @@ import com.tdtu.bankingapp.domain.repository.AuthRepository
 import com.tdtu.bankingapp.presentation.home.NotificationBellAction
 import com.tdtu.bankingapp.presentation.home.RequestNotificationPermissionOnce
 import com.tdtu.bankingapp.presentation.theme.*
+import com.tdtu.bankingapp.util.BankingFormatters
 import com.tdtu.bankingapp.util.BankingNotificationHelper
 import com.tdtu.bankingapp.util.DeepFaceEmbeddingHelper
 import com.tdtu.bankingapp.util.Result
@@ -104,7 +105,8 @@ class OfficerViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     customers = (custRes as? Result.Success)?.data ?: _uiState.value.customers,
-                    allAccounts = (accRes as? Result.Success)?.data ?: _uiState.value.allAccounts,
+                    allAccounts = (accRes as? Result.Success)?.data?.sortedByDescending { it.resolveOpenedAtMillis() }
+                        ?: _uiState.value.allAccounts,
                     transactions = (txRes as? Result.Success)?.data ?: _uiState.value.transactions,
                     error = err
                 )
@@ -140,6 +142,7 @@ class OfficerViewModel @Inject constructor(
                 loanInterestRate = if (req.accountType == AccountType.MORTGAGE) req.interestRate else 0.0
                 this.monthlyPayment = monthlyPayment
                 remainingMonths = if (req.accountType == AccountType.MORTGAGE) req.termMonths else 0
+                createdAt = Timestamp.now()
             }
 
             when (val accResult = accountRepository.createAccount(account)) {
@@ -685,6 +688,26 @@ fun OfficerDashboardScreen(
                                             fontSize = 12.sp,
                                             color = BankBlueDark
                                         )
+
+                                        Spacer(Modifier.height(4.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                Icons.Default.CalendarToday,
+                                                null,
+                                                tint = BankTextMuted,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                BankingFormatters.formatAccountActivityLine(
+                                                    acc.resolveOpenedAtMillis(),
+                                                    System.currentTimeMillis()
+                                                ),
+                                                fontSize = 11.sp,
+                                                color = BankTextMuted,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
 
                                         Spacer(Modifier.height(8.dp))
                                         Row(

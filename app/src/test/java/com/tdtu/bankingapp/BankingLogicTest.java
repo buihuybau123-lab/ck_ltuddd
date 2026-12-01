@@ -405,4 +405,44 @@ public class BankingLogicTest {
         assertEquals(0, BankingNotificationHelper.getUnreadCount());
         BankingNotificationHelper.clearHistory();
     }
+
+    @Test
+    public void computeSpendingStatsPerAccountSeparatesOwnAccountStatsAccurately() {
+        Transaction internalTransfer = new Transaction();
+        internalTransfer.setTxId("tx-int-1");
+        internalTransfer.setFromAccountId("checking-1");
+        internalTransfer.setToAccountId("saving-1");
+        internalTransfer.setAmount(1_000_000.0);
+        internalTransfer.setType(TransactionType.TRANSFER.name());
+        internalTransfer.setStatus(TransactionStatus.SUCCESS.name());
+
+        Transaction savingDeposit = new Transaction();
+        savingDeposit.setTxId("tx-dep-2");
+        savingDeposit.setToAccountId("saving-1");
+        savingDeposit.setAmount(500_000.0);
+        savingDeposit.setType(TransactionType.DEPOSIT.name());
+        savingDeposit.setStatus(TransactionStatus.SUCCESS.name());
+
+        List<Transaction> checkingHistory = Arrays.asList(internalTransfer);
+        List<Transaction> savingHistory = Arrays.asList(internalTransfer, savingDeposit);
+
+        TransactionAnalyticsHelper.SpendingStats checkingStats = TransactionAnalyticsHelper.computeSpendingStats(
+                checkingHistory,
+                new HashSet<>(Arrays.asList("checking-1"))
+        );
+        TransactionAnalyticsHelper.SpendingStats savingStats = TransactionAnalyticsHelper.computeSpendingStats(
+                savingHistory,
+                new HashSet<>(Arrays.asList("saving-1"))
+        );
+
+        assertEquals(0.0, checkingStats.getTotalIncoming(), 0.01);
+        assertEquals(1_000_000.0, checkingStats.getTotalOutgoing(), 0.01);
+        assertEquals(1, checkingStats.getTransferOutCount());
+        assertEquals(0, checkingStats.getTransferInCount());
+
+        assertEquals(1_500_000.0, savingStats.getTotalIncoming(), 0.01);
+        assertEquals(0.0, savingStats.getTotalOutgoing(), 0.01);
+        assertEquals(1, savingStats.getTransferInCount());
+        assertEquals(1, savingStats.getDepositCount());
+    }
 }

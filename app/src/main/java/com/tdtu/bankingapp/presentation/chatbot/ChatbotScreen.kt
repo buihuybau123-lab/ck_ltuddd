@@ -35,7 +35,8 @@ fun ChatbotScreen(
 ) {
     val messages by viewModel.messages.collectAsState()
     val isTyping by viewModel.isTyping.collectAsState()
-    val primaryAccountId by viewModel.primaryAccountId.collectAsState()
+    val accountOptions by viewModel.accountOptions.collectAsState()
+    val selectedAccountId by viewModel.selectedAccountId.collectAsState()
     val apiStatus by viewModel.apiStatus.collectAsState()
 
     var inputText by remember { mutableStateOf("") }
@@ -52,6 +53,7 @@ fun ChatbotScreen(
         "Xem số dư & bằng chữ",
         "Thống kê chi tiêu tháng",
         "Chuyển khoản ngay",
+        "Bảo mật & Vân tay",
         "Thanh toán hóa đơn",
         "Chi nhánh gần đây"
     )
@@ -159,51 +161,91 @@ fun ChatbotScreen(
             }
         }
     ) { padding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(messages, key = { it.id }) { message ->
-                ChatBubble(
-                    message = message,
-                    onDeepLinkClick = { link ->
-                        val target = link.removePrefix("banking://")
-                        val resolvedRoute = when (target) {
-                            "transfer" -> if (primaryAccountId.isNotEmpty()) "transfer/$primaryAccountId" else "home"
-                            "history" -> "history/ALL"
-                            "utilities", "map", "home" -> target
-                            else -> "home"
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (accountOptions.isNotEmpty()) {
+                Surface(color = Color.White, shadowElevation = 1.dp) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(accountOptions, key = { it.accountId }) { opt ->
+                            val isSelected = opt.accountId == selectedAccountId
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { viewModel.selectAccount(opt.accountId) },
+                                label = {
+                                    Text(
+                                        opt.shortLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = BankBlue,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
                         }
-                        onNavigateTo(resolvedRoute)
                     }
-                )
+                }
+                HorizontalDivider(color = BankCardBorder, thickness = 1.dp)
             }
 
-            if (isTyping) {
-                item {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Box(
-                            Modifier.size(32.dp).clip(CircleShape).background(BankBlue),
-                            Alignment.Center
-                        ) { Icon(Icons.Default.SmartToy, null, tint = Color.White, modifier = Modifier.size(16.dp)) }
-                        Spacer(Modifier.width(8.dp))
-                        Card(
-                            shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                        ) {
-                            Row(Modifier.padding(12.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp, color = BankBlue
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "Đang soạn trả lời...",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurface.copy(0.5f)
-                                )
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(messages, key = { it.id }) { message ->
+                    ChatBubble(
+                        message = message,
+                        onDeepLinkClick = { link ->
+                            val target = link
+                                .removePrefix("banking://")
+                                .removePrefix("route/")
+                                .substringBefore("?")
+                                .substringBefore("/")
+                                .trim()
+                                .lowercase()
+                            val resolvedRoute = when (target) {
+                                "transfer" -> if (selectedAccountId.isNotEmpty()) "transfer/$selectedAccountId" else "home"
+                                "account" -> if (selectedAccountId.isNotEmpty()) "account/$selectedAccountId" else "home"
+                                "history", "transaction_history" -> if (selectedAccountId.isNotEmpty()) "history/$selectedAccountId" else "history/ALL"
+                                "utilities", "map", "home", "profile", "ekyc" -> target
+                                else -> "home"
+                            }
+                            onNavigateTo(resolvedRoute)
+                        }
+                    )
+                }
+
+                if (isTyping) {
+                    item {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Box(
+                                Modifier.size(32.dp).clip(CircleShape).background(BankBlue),
+                                Alignment.Center
+                            ) { Icon(Icons.Default.SmartToy, null, tint = Color.White, modifier = Modifier.size(16.dp)) }
+                            Spacer(Modifier.width(8.dp))
+                            Card(
+                                shape = RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Row(Modifier.padding(12.dp, 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp, color = BankBlue
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Đang soạn trả lời...",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(0.5f)
+                                    )
+                                }
                             }
                         }
                     }

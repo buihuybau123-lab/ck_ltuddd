@@ -55,7 +55,7 @@ android {
         buildConfig = true
     }
     androidResources {
-        noCompress += "tflite"
+        noCompress += "onnx"
     }
     packaging {
         resources {
@@ -105,7 +105,7 @@ dependencies {
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
-    implementation(libs.tensorflow.lite)
+    implementation(libs.onnxruntime.android)
     implementation("com.google.guava:guava:33.2.1-android")
 
     // Image

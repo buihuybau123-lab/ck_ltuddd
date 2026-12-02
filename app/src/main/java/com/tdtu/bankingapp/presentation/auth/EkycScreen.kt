@@ -56,7 +56,7 @@ fun EkycScreen(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "Chụp ảnh trực diện để lưu ảnh đại diện và mã hóa Deep AI MobileFaceNet (204 chiều).\nCó thể xoay hoặc lật ảnh nếu camera bị ngược.",
+            "Chụp ảnh trực diện để lưu ảnh đại diện và mã hóa InsightFace ArcFace (524 chiều).\nCó thể xoay hoặc lật ảnh nếu camera bị ngược.",
             fontSize = 13.sp,
             color = Color.White.copy(0.78f),
             textAlign = TextAlign.Center

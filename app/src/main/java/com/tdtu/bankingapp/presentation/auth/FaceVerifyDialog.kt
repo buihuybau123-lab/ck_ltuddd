@@ -112,9 +112,9 @@ fun FaceVerifyDialog(
                     Spacer(Modifier.height(10.dp))
                     Text(
                         if (enrolledVector.isEmpty()) {
-                            "Tài khoản chưa lưu dữ liệu khuôn mặt Deep AI MobileFaceNet (204 chiều). Vui lòng vào Hồ sơ -> Quét eKYC trước khi xác thực."
+                            "Tài khoản chưa lưu dữ liệu khuôn mặt InsightFace ArcFace (524 chiều). Vui lòng vào Hồ sơ -> Quét eKYC trước khi xác thực."
                         } else {
-                            "Hồ sơ hiện tại chỉ có ${enrolledVector.size} điểm đo cũ (chuẩn Deep AI yêu cầu 204 chiều MobileFaceNet). Vui lòng vào Hồ sơ -> Cập nhật eKYC để quét lại 1 lần."
+                            "Hồ sơ hiện tại chỉ có ${enrolledVector.size} điểm đo cũ (chuẩn InsightFace ArcFace yêu cầu 524 chiều). Vui lòng vào Hồ sơ -> Cập nhật eKYC để quét lại 1 lần."
                         },
                         color = Color.White.copy(0.82f),
                         fontSize = 13.sp,
@@ -202,9 +202,16 @@ fun FaceVerifyDialog(
                             faceDetector.process(InputImage.fromBitmap(uprightBmp, 0))
                                 .addOnSuccessListener { faces ->
                                     if (verifiedDispatched.get()) return@addOnSuccessListener
+                                    if (faces.size > 1) {
+                                        matchCredits = 0
+                                        mismatchStreak = 0
+                                        isMismatch = false
+                                        statusText = "Phát hiện nhiều khuôn mặt — chỉ giữ 1 người trong khung"
+                                        return@addOnSuccessListener
+                                    }
                                     val face = faces.firstOrNull()
                                     if (face == null) {
-                                        matchCredits = (matchCredits - 1).coerceAtLeast(0)
+                                        matchCredits = 0
                                         mismatchStreak = 0
                                         isMismatch = false
                                         statusText = "Không thấy khuôn mặt — đưa mặt vào giữa khung tròn"
@@ -213,7 +220,7 @@ fun FaceVerifyDialog(
 
                                     val minDim = minOf(uprightBmp.width, uprightBmp.height)
                                     if (face.boundingBox.width() < minDim * 0.16f) {
-                                        matchCredits = (matchCredits - 1).coerceAtLeast(0)
+                                        matchCredits = 0
                                         mismatchStreak = 0
                                         isMismatch = false
                                         statusText = "Hãy đưa mặt lại gần camera hơn chút"
@@ -223,7 +230,7 @@ fun FaceVerifyDialog(
                                     val yaw = abs(face.headEulerAngleY)
                                     val roll = abs(face.headEulerAngleZ)
                                     if (yaw > 26f || roll > 26f) {
-                                        matchCredits = (matchCredits - 1).coerceAtLeast(0)
+                                        matchCredits = 0
                                         mismatchStreak = 0
                                         isMismatch = false
                                         statusText = "Hơi nghiêng — giữ khuôn mặt nhìn hướng về camera"
@@ -257,25 +264,24 @@ fun FaceVerifyDialog(
                                     if (isPassed) {
                                         isMismatch = false
                                         mismatchStreak = 0
-                                        val increment = if (bestScore >= 78) 2 else 1
-                                        val nextCredits = matchCredits + increment
+                                        val nextCredits = matchCredits + 1
                                         matchCredits = nextCredits
-                                        if (nextCredits >= 2 && verifiedDispatched.compareAndSet(false, true)) {
+                                        if (nextCredits >= 3 && verifiedDispatched.compareAndSet(false, true)) {
                                             matched = true
-                                            statusText = "Khuôn mặt trùng khớp Deep AI ($bestScore%) — Đã xác thực!"
+                                            statusText = "Khuôn mặt trùng khớp ArcFace ($bestScore%) — Đã xác thực!"
                                             onVerified()
                                         } else {
-                                            statusText = "Đang xác nhận Deep AI ($nextCredits/2 • $bestScore%)..."
+                                            statusText = "Đang xác nhận ArcFace ($nextCredits/3 • $bestScore%)..."
                                         }
                                     } else {
-                                        matchCredits = (matchCredits - 1).coerceAtLeast(0)
+                                        matchCredits = 0
                                         mismatchStreak += 1
-                                        if (mismatchStreak >= 3) {
+                                        if (mismatchStreak >= 2) {
                                             isMismatch = true
-                                            statusText = "Khuôn mặt chưa khớp hồ sơ Deep AI (độ khớp $bestScore%)"
+                                            statusText = "Khuôn mặt KHÔNG khớp hồ sơ ArcFace (độ khớp $bestScore%)"
                                         } else {
                                             isMismatch = false
-                                            statusText = "Đang so khớp khuôn mặt ($bestScore%)..."
+                                            statusText = "Đang kiểm tra khuôn mặt ($bestScore%)..."
                                         }
                                     }
                                 }
@@ -337,7 +343,7 @@ fun FaceVerifyDialog(
                             Icon(Icons.Default.Face, null, tint = BankGold, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "Deep AI MobileFaceNet (204D)",
+                                "InsightFace ArcFace (524D)",
                                 color = Color.White,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold

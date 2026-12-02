@@ -106,7 +106,7 @@ fun FaceEnrollmentCameraPanel(
         capturedBitmap = bmp
         isAnalyzing = true
         faceValid = null
-        statusText = "Đang trích xuất đặc trưng Deep AI MobileFaceNet (204 chiều)..."
+        statusText = "Đang trích xuất đặc trưng InsightFace ArcFace (524 chiều)..."
         onResultChanged(null, emptyList(), false)
 
         faceDetector.process(InputImage.fromBitmap(bmp, 0))

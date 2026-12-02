@@ -34,7 +34,8 @@ class AccountRepositoryImpl @Inject constructor(
     override suspend fun getAccountsByUser(userId: String): Result<List<Account>> {
         return try {
             val snap = accountsCol.whereEqualTo("userId", userId).get().await()
-            val list = snap.toObjects(Account::class.java).filter { it.isActive }
+            val list = snap.toObjects(Account::class.java)
+                .filter { it.isActive && it.userId.isNotBlank() && it.accountNumber.isNotBlank() }
             Result.Success(list)
         } catch (e: Exception) { Result.Error(e) }
     }
@@ -42,7 +43,9 @@ class AccountRepositoryImpl @Inject constructor(
     override fun getAccountsByUserFlow(userId: String): Flow<List<Account>> = callbackFlow {
         val listener = accountsCol.whereEqualTo("userId", userId)
             .addSnapshotListener { snap, _ ->
-                val list = snap?.toObjects(Account::class.java)?.filter { it.isActive } ?: emptyList()
+                val list = snap?.toObjects(Account::class.java)
+                    ?.filter { it.isActive && it.userId.isNotBlank() && it.accountNumber.isNotBlank() }
+                    ?: emptyList()
                 trySend(list)
             }
         awaitClose { listener.remove() }
@@ -104,7 +107,8 @@ class AccountRepositoryImpl @Inject constructor(
     override suspend fun getAllAccounts(): Result<List<Account>> {
         return try {
             val snap = accountsCol.get().await()
-            val list = snap.toObjects(Account::class.java).filter { it.isActive }
+            val list = snap.toObjects(Account::class.java)
+                .filter { it.isActive && it.userId.isNotBlank() && it.accountNumber.isNotBlank() }
             Result.Success(list)
         } catch (e: Exception) { Result.Error(e) }
     }
@@ -112,7 +116,10 @@ class AccountRepositoryImpl @Inject constructor(
     override suspend fun getAllSavingAccounts(): Result<List<Account>> {
         return try {
             val snap = accountsCol.whereEqualTo("type", AccountType.SAVING.name).get().await()
-            Result.Success(snap.toObjects(Account::class.java).filter { it.isActive })
+            Result.Success(
+                snap.toObjects(Account::class.java)
+                    .filter { it.isActive && it.userId.isNotBlank() && it.accountNumber.isNotBlank() }
+            )
         } catch (e: Exception) { Result.Error(e) }
     }
 

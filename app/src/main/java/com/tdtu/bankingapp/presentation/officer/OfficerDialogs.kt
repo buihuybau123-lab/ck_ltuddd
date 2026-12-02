@@ -244,7 +244,7 @@ fun OfficerCustomerVerifyDialog(
                                 )
                                 !hasFullEkyc -> {
                                     Text(
-                                        "Khách hàng chưa có dữ liệu khuôn mặt Deep AI eKYC (204 chiều). Cần hỗ trợ quét & lưu eKYC trước khi thực hiện thao tác này.",
+                                        "Khách hàng chưa có dữ liệu khuôn mặt InsightFace ArcFace (524 chiều). Cần hỗ trợ quét & lưu eKYC trước khi thực hiện thao tác này.",
                                         fontSize = 11.sp, color = BankRed
                                     )
                                     OutlinedButton(

@@ -29,6 +29,7 @@ import com.tdtu.bankingapp.data.model.Account
 import com.tdtu.bankingapp.data.model.AccountType
 import com.tdtu.bankingapp.presentation.theme.*
 import com.tdtu.bankingapp.presentation.transaction.HomeSpendingOverviewCard
+import com.tdtu.bankingapp.util.DeepFaceEmbeddingHelper
 import com.tdtu.bankingapp.util.QrBitmapHelper
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper
 import com.tdtu.bankingapp.util.maskAccountNumber
@@ -355,8 +356,9 @@ fun HomeScreen(
 
                                 Spacer(Modifier.height(8.dp))
                                 val vecSize = user?.faceVector?.size ?: 0
-                                val hasFullEkyc = user?.isEkycVerified == true && vecSize >= 204
-                                val hasLegacyEkyc = user?.isEkycVerified == true && vecSize in 1..203
+                                val minDeepSize = DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
+                                val hasFullEkyc = user?.isEkycVerified == true && vecSize >= minDeepSize
+                                val hasLegacyEkyc = user?.isEkycVerified == true && vecSize in 1 until minDeepSize
                                 Surface(
                                     color = if (hasFullEkyc) BankGreen.copy(0.22f) else BankGold.copy(0.22f),
                                     shape = RoundedCornerShape(20.dp),

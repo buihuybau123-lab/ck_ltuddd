@@ -1,7 +1,9 @@
 package com.tdtu.bankingapp.util;
 
+import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtSession;
 import android.content.Context;
-import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
@@ -9,39 +11,47 @@ import android.graphics.Paint;
 import android.graphics.PointF;
 import android.graphics.Rect;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import com.google.mlkit.vision.face.Face;
 import com.google.mlkit.vision.face.FaceLandmark;
 import java.io.ByteArrayOutputStream;
-import java.io.FileInputStream;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
+import java.nio.FloatBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import org.tensorflow.lite.Interpreter;
 
 /**
- * TensorFlow Lite MobileFaceNet neural face embedding extractor (192-D L2-normalized embedding)
- * combined with 12-D eye-aligned facial geometry into a 204-D hybrid biometric template.
+ * ONNX Runtime InsightFace ArcFace (w600k_mbf.onnx, WebFace600K 512-D L2-normalized embedding)
+ * combined with 12-D canonical facial geometry into a 524-D hybrid biometric template.
  */
 public final class DeepFaceEmbeddingHelper {
 
-    public static final String MODEL_ASSET = "mobilefacenet.tflite";
+    public static final String MODEL_ASSET = "w600k_mbf.onnx";
     public static final int INPUT_SIZE = 112;
     public static final int MIN_GEOMETRIC_SIZE = FaceVectorHelper.MIN_FEATURE_COUNT;
-    public static final int EXPECTED_EMBEDDING_DIM = 192;
+    public static final int EXPECTED_EMBEDDING_DIM = 512;
     public static final int MIN_DEEP_HYBRID_SIZE = MIN_GEOMETRIC_SIZE + EXPECTED_EMBEDDING_DIM;
 
-    private static volatile Interpreter cachedInterpreter;
+    // Standard InsightFace ArcFace 112x112 5-point alignment template:
+    // [left_eye, right_eye, nose, mouth_left, mouth_right] in viewer coordinates.
+    private static final double[][] ARCFACE_REF = new double[][]{
+            {38.2946, 51.6963},
+            {73.5318, 51.5014},
+            {56.0252, 71.7366},
+            {41.5493, 92.3655},
+            {70.7299, 92.2041}
+    };
+
+    private static volatile OrtEnvironment cachedEnv;
+    private static volatile OrtSession cachedSession;
 
     private DeepFaceEmbeddingHelper() {
     }
 
     /**
-     * Extracts [12-D canonical geometry] + [192-D L2-normalized MobileFaceNet neural embedding]
-     * using eye-anchored alignment and adaptive lighting stabilization.
+     * Extracts [12-D canonical geometry] + [512-D L2-normalized InsightFace ArcFace embedding]
+     * from an upright bitmap and ML Kit face landmarks.
      */
     @NonNull
     public static List<Double> extractHybridFaceVector(
@@ -61,8 +71,8 @@ public final class DeepFaceEmbeddingHelper {
     }
 
     /**
-     * Builds a multi-scale averaged 204-D centroid template during eKYC enrollment so later scans
-     * tolerate natural distance and slight angle changes instead of requiring an identical frame.
+     * Builds a multi-scale averaged 524-D centroid template during eKYC enrollment so later scans
+     * handle natural camera distance changes cleanly without weakening identity separation.
      */
     @NonNull
     public static List<Double> extractEnrollmentHybridVector(
@@ -75,7 +85,7 @@ public final class DeepFaceEmbeddingHelper {
             return Collections.emptyList();
         }
 
-        float[] scales = new float[]{0.94f, 1.0f, 1.06f};
+        float[] scales = new float[]{0.95f, 1.0f, 1.05f};
         List<List<Double>> scaleEmbeddings = new ArrayList<>(scales.length);
         for (float scale : scales) {
             List<Double> emb = extractNeuralEmbeddingWithConfig(context, uprightBitmap, face, scale, false);
@@ -95,8 +105,8 @@ public final class DeepFaceEmbeddingHelper {
     }
 
     /**
-     * Produces upright + horizontally mirrored 204-D verification candidates so front-camera
-     * mirror differences between enrollment capture and live analysis never lock out the owner.
+     * Produces upright + horizontally mirrored 524-D ArcFace candidates to handle OEM front-camera
+     * mirroring differences between still eKYC capture and live camera frames.
      */
     @NonNull
     public static List<List<Double>> extractVerificationCandidates(
@@ -173,70 +183,50 @@ public final class DeepFaceEmbeddingHelper {
             float cropScale,
             boolean flipHorizontal
     ) {
-        Interpreter interpreter = getOrInitInterpreter(context.getApplicationContext());
-        if (interpreter == null) {
+        OrtSession session = getOrInitSession(context.getApplicationContext());
+        if (session == null || cachedEnv == null) {
             return Collections.emptyList();
         }
 
         Bitmap aligned = alignAndCropFace(uprightBitmap, face, cropScale, flipHorizontal);
         try {
-            int[] pixels = new int[INPUT_SIZE * INPUT_SIZE];
+            int hw = INPUT_SIZE * INPUT_SIZE;
+            int[] pixels = new int[hw];
             aligned.getPixels(pixels, 0, INPUT_SIZE, 0, 0, INPUT_SIZE, INPUT_SIZE);
 
-            // Compute patch luminance stats and gently stabilize harsh dim/overexposed lighting
-            double lumSum = 0.0;
-            double lumSqSum = 0.0;
-            for (int pixel : pixels) {
-                int r = (pixel >> 16) & 0xFF;
-                int g = (pixel >> 8) & 0xFF;
-                int b = pixel & 0xFF;
-                double lum = 0.299 * r + 0.587 * g + 0.114 * b;
-                lumSum += lum;
-                lumSqSum += lum * lum;
-            }
-            int count = pixels.length;
-            double meanLum = lumSum / count;
-            double stdLum = Math.sqrt(Math.max(1.0, (lumSqSum / count) - (meanLum * meanLum)));
-            boolean applyLightFix = meanLum < 102.0 || meanLum > 158.0 || stdLum < 34.0;
-            float gain = applyLightFix
-                    ? (float) Math.max(0.78, Math.min(1.42, 46.0 / Math.max(16.0, stdLum)))
-                    : 1.0f;
-
-            ByteBuffer inputBuffer = ByteBuffer.allocateDirect(4 * INPUT_SIZE * INPUT_SIZE * 3);
-            inputBuffer.order(ByteOrder.nativeOrder());
-            for (int pixel : pixels) {
-                int rawR = (pixel >> 16) & 0xFF;
-                int rawG = (pixel >> 8) & 0xFF;
-                int rawB = pixel & 0xFF;
-                float r = stabilizeChannel(rawR, applyLightFix, (float) meanLum, gain);
-                float g = stabilizeChannel(rawG, applyLightFix, (float) meanLum, gain);
-                float b = stabilizeChannel(rawB, applyLightFix, (float) meanLum, gain);
-                inputBuffer.putFloat((r - 128.0f) / 128.0f);
-                inputBuffer.putFloat((g - 128.0f) / 128.0f);
-                inputBuffer.putFloat((b - 128.0f) / 128.0f);
-            }
-            inputBuffer.rewind();
-
-            int[] outShape = interpreter.getOutputTensor(0).shape();
-            int embDim = outShape.length >= 2 ? outShape[1] : EXPECTED_EMBEDDING_DIM;
-            float[][] output = new float[1][embDim];
-            synchronized (interpreter) {
-                interpreter.run(inputBuffer, output);
+            // InsightFace w600k_mbf expects NCHW [1, 3, 112, 112] RGB in [-1, 1] via (pixel - 127.5) / 127.5
+            float[] nchw = new float[3 * hw];
+            for (int i = 0; i < hw; i++) {
+                int pixel = pixels[i];
+                nchw[i] = (((pixel >> 16) & 0xFF) - 127.5f) / 127.5f;
+                nchw[hw + i] = (((pixel >> 8) & 0xFF) - 127.5f) / 127.5f;
+                nchw[2 * hw + i] = ((pixel & 0xFF) - 127.5f) / 127.5f;
             }
 
+            String inputName = session.getInputNames().iterator().next();
+            long[] shape = new long[]{1L, 3L, INPUT_SIZE, INPUT_SIZE};
+            float[][] output;
+            try (OnnxTensor tensor = OnnxTensor.createTensor(cachedEnv, FloatBuffer.wrap(nchw), shape);
+                 OrtSession.Result result = session.run(Collections.singletonMap(inputName, tensor))) {
+                output = (float[][]) result.get(0).getValue();
+            }
+
+            if (output == null || output.length == 0 || output[0] == null) {
+                return Collections.emptyList();
+            }
+            float[] vec = output[0];
             double sumSq = 0.0;
-            for (int i = 0; i < embDim; i++) {
-                double val = output[0][i];
-                sumSq += val * val;
+            for (float v : vec) {
+                sumSq += (double) v * v;
             }
             double norm = Math.sqrt(sumSq);
             if (norm <= 1e-8) {
                 return Collections.emptyList();
             }
 
-            List<Double> normalized = new ArrayList<>(embDim);
-            for (int i = 0; i < embDim; i++) {
-                normalized.add(output[0][i] / norm);
+            List<Double> normalized = new ArrayList<>(vec.length);
+            for (float v : vec) {
+                normalized.add(v / norm);
             }
             return normalized;
         } catch (Exception e) {
@@ -246,16 +236,6 @@ public final class DeepFaceEmbeddingHelper {
         }
     }
 
-    private static float stabilizeChannel(int raw, boolean applyFix, float meanLum, float gain) {
-        if (!applyFix) {
-            return (float) raw;
-        }
-        float adjusted = (raw - meanLum) * gain + 127.5f;
-        float clamped = Math.max(0.0f, Math.min(255.0f, adjusted));
-        // Softly blend toward normalized brightness so natural facial shading is preserved
-        return 0.65f * clamped + 0.35f * raw;
-    }
-
     @NonNull
     private static Bitmap alignAndCropFace(
             @NonNull Bitmap source,
@@ -263,10 +243,15 @@ public final class DeepFaceEmbeddingHelper {
             float cropScale,
             boolean flipHorizontal
     ) {
+        Matrix simMatrix = buildFivePointSimilarityMatrix(face, cropScale, flipHorizontal);
+        if (simMatrix != null) {
+            return renderAlignedBitmap(source, simMatrix);
+        }
+
+        // Fallback to 2-eye alignment or bounding-box crop if a side landmark was missing
+        Matrix matrix = new Matrix();
         FaceLandmark leftEyeLm = face.getLandmark(FaceLandmark.LEFT_EYE);
         FaceLandmark rightEyeLm = face.getLandmark(FaceLandmark.RIGHT_EYE);
-        Matrix matrix = new Matrix();
-
         if (leftEyeLm != null && rightEyeLm != null) {
             PointF p1 = leftEyeLm.getPosition();
             PointF p2 = rightEyeLm.getPosition();
@@ -275,17 +260,15 @@ public final class DeepFaceEmbeddingHelper {
             double dx = screenRight.x - screenLeft.x;
             double dy = screenRight.y - screenLeft.y;
             double eyeDist = Math.hypot(dx, dy);
-
             if (eyeDist >= 12.0) {
                 float midEyeX = (screenLeft.x + screenRight.x) / 2f;
                 float midEyeY = (screenLeft.y + screenRight.y) / 2f;
                 double rollDeg = Math.toDegrees(Math.atan2(dy, dx));
-                // Anchor eyes consistently at 36% width & 40% height inside the 112x112 patch
-                float scale = (float) ((INPUT_SIZE * 0.36 * cropScale) / eyeDist);
+                float scale = (float) ((INPUT_SIZE * 0.315 * cropScale) / eyeDist);
                 matrix.postTranslate(-midEyeX, -midEyeY);
                 matrix.postRotate((float) -rollDeg);
                 matrix.postScale(flipHorizontal ? -scale : scale, scale);
-                matrix.postTranslate(INPUT_SIZE / 2f, INPUT_SIZE * 0.40f);
+                matrix.postTranslate(INPUT_SIZE / 2f, INPUT_SIZE * 0.46f);
                 return renderAlignedBitmap(source, matrix);
             }
         }
@@ -304,6 +287,115 @@ public final class DeepFaceEmbeddingHelper {
         return renderAlignedBitmap(source, matrix);
     }
 
+    /**
+     * Fits a closed-form 4-DOF similarity transform mapping 5 ML Kit landmarks to the canonical
+     * 112x112 InsightFace ArcFace coordinate template.
+     */
+    @Nullable
+    private static Matrix buildFivePointSimilarityMatrix(
+            @NonNull Face face,
+            float cropScale,
+            boolean flipHorizontal
+    ) {
+        FaceLandmark leLm = face.getLandmark(FaceLandmark.LEFT_EYE);
+        FaceLandmark reLm = face.getLandmark(FaceLandmark.RIGHT_EYE);
+        FaceLandmark noseLm = face.getLandmark(FaceLandmark.NOSE_BASE);
+        FaceLandmark mlLm = face.getLandmark(FaceLandmark.MOUTH_LEFT);
+        FaceLandmark mrLm = face.getLandmark(FaceLandmark.MOUTH_RIGHT);
+        if (leLm == null || reLm == null || noseLm == null || mlLm == null || mrLm == null) {
+            return null;
+        }
+
+        PointF e1 = leLm.getPosition();
+        PointF e2 = reLm.getPosition();
+        PointF m1 = mlLm.getPosition();
+        PointF m2 = mrLm.getPosition();
+        PointF nose = noseLm.getPosition();
+
+        double eyeMidX = (e1.x + e2.x) / 2.0;
+        double eyeMidY = (e1.y + e2.y) / 2.0;
+        double mouthMidX = (m1.x + m2.x) / 2.0;
+        double mouthMidY = (m1.y + m2.y) / 2.0;
+        double downX = mouthMidX - eyeMidX;
+        double downY = mouthMidY - eyeMidY;
+
+        double dx12 = e2.x - e1.x;
+        double dy12 = e2.y - e1.y;
+        // Rotate (e2 - e1) clockwise 90 deg (+Y is down); dot >= 0 confirms viewer left -> right order.
+        double cwX = -dy12;
+        double cwY = dx12;
+        boolean e1IsScreenLeft = (cwX * downX + cwY * downY) >= 0.0;
+        PointF screenLeftEye = e1IsScreenLeft ? e1 : e2;
+        PointF screenRightEye = e1IsScreenLeft ? e2 : e1;
+
+        double ux = screenRightEye.x - screenLeftEye.x;
+        double uy = screenRightEye.y - screenLeftEye.y;
+        double eyeDist = Math.hypot(ux, uy);
+        if (eyeDist < 12.0) {
+            return null;
+        }
+
+        double projM1 = (m1.x - eyeMidX) * ux + (m1.y - eyeMidY) * uy;
+        double projM2 = (m2.x - eyeMidX) * ux + (m2.y - eyeMidY) * uy;
+        PointF screenLeftMouth = projM1 <= projM2 ? m1 : m2;
+        PointF screenRightMouth = projM1 <= projM2 ? m2 : m1;
+
+        double[][] src = new double[][]{
+                {screenLeftEye.x, screenLeftEye.y},
+                {screenRightEye.x, screenRightEye.y},
+                {nose.x, nose.y},
+                {screenLeftMouth.x, screenLeftMouth.y},
+                {screenRightMouth.x, screenRightMouth.y}
+        };
+
+        double srcMx = 0.0, srcMy = 0.0, dstMx = 0.0, dstMy = 0.0;
+        double[][] dst = new double[5][2];
+        for (int i = 0; i < 5; i++) {
+            dst[i][0] = (ARCFACE_REF[i][0] - 56.0) * cropScale + 56.0;
+            dst[i][1] = (ARCFACE_REF[i][1] - 56.0) * cropScale + 56.0;
+            srcMx += src[i][0];
+            srcMy += src[i][1];
+            dstMx += dst[i][0];
+            dstMy += dst[i][1];
+        }
+        srcMx /= 5.0;
+        srcMy /= 5.0;
+        dstMx /= 5.0;
+        dstMy /= 5.0;
+
+        double denom = 0.0, numA = 0.0, numB = 0.0;
+        for (int i = 0; i < 5; i++) {
+            double sx = src[i][0] - srcMx;
+            double sy = src[i][1] - srcMy;
+            double dx = dst[i][0] - dstMx;
+            double dy = dst[i][1] - dstMy;
+            denom += sx * sx + sy * sy;
+            numA += sx * dx + sy * dy;
+            numB += sx * dy - sy * dx;
+        }
+        if (denom < 1e-6) {
+            return null;
+        }
+        double a = numA / denom;
+        double b = numB / denom;
+        if (a * a + b * b < 1e-6) {
+            return null;
+        }
+        double tx = dstMx - (a * srcMx - b * srcMy);
+        double ty = dstMy - (b * srcMx + a * srcMy);
+
+        Matrix matrix = new Matrix();
+        matrix.setValues(new float[]{
+                (float) a, (float) -b, (float) tx,
+                (float) b, (float) a, (float) ty,
+                0f, 0f, 1f
+        });
+        if (flipHorizontal) {
+            matrix.postScale(-1f, 1f, INPUT_SIZE / 2f, INPUT_SIZE / 2f);
+        }
+        return matrix;
+    }
+
     @NonNull
     private static Bitmap renderAlignedBitmap(@NonNull Bitmap source, @NonNull Matrix matrix) {
         Bitmap target = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888);
@@ -313,42 +405,34 @@ public final class DeepFaceEmbeddingHelper {
         return target;
     }
 
-    private static synchronized Interpreter getOrInitInterpreter(@NonNull Context appContext) {
-        if (cachedInterpreter != null) {
-            return cachedInterpreter;
+    private static synchronized OrtSession getOrInitSession(@NonNull Context appContext) {
+        if (cachedSession != null) {
+            return cachedSession;
         }
         try {
-            ByteBuffer modelBuffer = loadModelBuffer(appContext);
-            Interpreter.Options opts = new Interpreter.Options();
-            opts.setNumThreads(2);
-            cachedInterpreter = new Interpreter(modelBuffer, opts);
-            return cachedInterpreter;
+            if (cachedEnv == null) {
+                cachedEnv = OrtEnvironment.getEnvironment();
+            }
+            byte[] modelBytes = loadModelBytes(appContext);
+            OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
+            opts.setIntraOpNumThreads(2);
+            cachedSession = cachedEnv.createSession(modelBytes, opts);
+            return cachedSession;
         } catch (Exception e) {
             return null;
         }
     }
 
     @NonNull
-    private static ByteBuffer loadModelBuffer(@NonNull Context context) throws Exception {
-        try (AssetFileDescriptor afd = context.getAssets().openFd(MODEL_ASSET);
-             FileInputStream fis = new FileInputStream(afd.getFileDescriptor());
-             FileChannel channel = fis.getChannel()) {
-            return channel.map(FileChannel.MapMode.READ_ONLY, afd.getStartOffset(), afd.getLength());
-        } catch (Exception fallbackIgnored) {
-            try (InputStream is = context.getAssets().open(MODEL_ASSET);
-                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
-                byte[] chunk = new byte[16384];
-                int read;
-                while ((read = is.read(chunk)) != -1) {
-                    baos.write(chunk, 0, read);
-                }
-                byte[] bytes = baos.toByteArray();
-                ByteBuffer direct = ByteBuffer.allocateDirect(bytes.length);
-                direct.order(ByteOrder.nativeOrder());
-                direct.put(bytes);
-                direct.rewind();
-                return direct;
+    private static byte[] loadModelBytes(@NonNull Context context) throws Exception {
+        try (InputStream is = context.getAssets().open(MODEL_ASSET);
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            byte[] chunk = new byte[16384];
+            int read;
+            while ((read = is.read(chunk)) != -1) {
+                baos.write(chunk, 0, read);
             }
+            return baos.toByteArray();
         }
     }
 }

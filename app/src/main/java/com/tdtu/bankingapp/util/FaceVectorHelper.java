@@ -24,14 +24,15 @@ import java.util.List;
 public final class FaceVectorHelper {
 
     public static final int MIN_FEATURE_COUNT = 12;
-    public static final int MIN_DEEP_HYBRID_COUNT = 204;
+    public static final int MIN_DEEP_HYBRID_COUNT = 524;
     private static final int CORE_GEO_COUNT = 8;
-    private static final double MIN_DEEP_COSINE = 0.58;
-    private static final double HIGH_CONFIDENCE_COSINE = 0.72;
-    private static final double MAX_CORE_GEO_RMSE = 0.25;
-    private static final double MAX_CORE_GEO_DIFF = 0.48;
-    private static final double MAX_EXPR_GEO_DIFF = 0.75;
-    private static final double MAX_HIGH_CONF_GEO_RMSE = 0.36;
+    // Calibrated on InsightFace ArcFace (w600k_mbf.onnx 512-D): strangers max <= 0.23, same person >= 0.65..0.93
+    private static final double MIN_DEEP_COSINE = 0.50;
+    private static final double HIGH_CONFIDENCE_COSINE = 0.65;
+    private static final double MAX_CORE_GEO_RMSE = 0.22;
+    private static final double MAX_CORE_GEO_DIFF = 0.42;
+    private static final double MAX_EXPR_GEO_DIFF = 0.70;
+    private static final double MAX_HIGH_CONF_GEO_RMSE = 0.34;
 
     private FaceVectorHelper() {
     }
@@ -192,7 +193,7 @@ public final class FaceVectorHelper {
     }
 
     /**
-     * Computes calibrated 0..100 match confidence combining MobileFaceNet 192-D neural cosine
+     * Computes calibrated 0..100 match confidence combining InsightFace ArcFace 512-D cosine
      * similarity with core eye-aligned facial geometry stability.
      */
     public static int computeMatchScorePercent(@NonNull List<Double> enrolled, @NonNull List<Double> candidate) {
@@ -203,9 +204,9 @@ public final class FaceVectorHelper {
         double coreRmse = geoStats[0];
         double deepCos = computeDeepCosineSimilarity(enrolled, candidate);
 
-        double neuralScore = Math.max(0.0, Math.min(1.0, (deepCos - 0.22) / 0.56));
+        double neuralScore = Math.max(0.0, Math.min(1.0, (deepCos - 0.18) / 0.55));
         double geoScore = Math.max(0.0, 1.0 - (coreRmse / 0.45));
-        double combined = 0.85 * neuralScore + 0.15 * geoScore;
+        double combined = 0.88 * neuralScore + 0.12 * geoScore;
         return (int) Math.round(Math.max(0.0, Math.min(100.0, combined * 100.0)));
     }
 

@@ -1,5 +1,6 @@
 package com.tdtu.bankingapp.presentation.chatbot
 
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -108,8 +110,8 @@ class ChatbotViewModel @Inject constructor(
 
     private val geminiModels = listOf(
         "gemini-2.5-flash",
-        "gemini-flash-latest",
-        "gemini-flash-lite-latest"
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest"
     )
 
     private var contextLoadJob: Job? = null
@@ -136,8 +138,10 @@ class ChatbotViewModel @Inject constructor(
             && auth.currentUser != null
         ) {
             try {
-                val doc = firestore.collection("app_config").document("chatbot").get().await()
-                val remote = (doc.getString("geminiApiKey") ?: doc.getString("apiKey") ?: "")
+                val doc = withTimeoutOrNull(4_000L) {
+                    firestore.collection("app_config").document("chatbot").get().await()
+                }
+                val remote = (doc?.getString("geminiApiKey") ?: doc?.getString("apiKey") ?: "")
                     .trim().trim('"', '\'')
                 if (remote.isNotEmpty()) {
                     cachedRemoteApiKey = remote
@@ -145,8 +149,8 @@ class ChatbotViewModel @Inject constructor(
                 if (remote.isNotEmpty() || localKey.isNotEmpty()) {
                     hasLoadedRemoteConfig = true
                 }
-            } catch (_: Exception) {
-                // Keep working with BuildConfig key if offline or remote config is not set.
+            } catch (e: Exception) {
+                Log.w("TDTU_Chatbot", "Remote config unavailable (${e.javaClass.simpleName})")
             }
         }
         return listOfNotNull(lastWorkingKey, cachedRemoteApiKey, localKey)
@@ -160,6 +164,7 @@ class ChatbotViewModel @Inject constructor(
         viewModelScope.launch {
             val candidateKeys = resolveCandidateApiKeys()
             if (candidateKeys.isEmpty()) {
+                Log.w("TDTU_Chatbot", "No Gemini API key configured in remote config or BuildConfig")
                 _apiStatus.value = ChatbotApiStatus(isConnected = false, isChecking = false)
                 return@launch
             }
@@ -168,11 +173,11 @@ class ChatbotViewModel @Inject constructor(
                     put(JSONObject().apply {
                         put("role", "user")
                         put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", "OK"))
+                            put(JSONObject().put("text", "Reply OK"))
                         })
                     })
                 })
-                put("generationConfig", JSONObject().put("maxOutputTokens", 64))
+                put("generationConfig", JSONObject().put("maxOutputTokens", 512))
             }.toString()
 
             val reply = callGeminiWithCandidateKeys(candidateKeys, probePayload)
@@ -419,27 +424,44 @@ class ChatbotViewModel @Inject constructor(
                             .post(payloadJson.toRequestBody(mediaType))
                             .build()
                         httpClient.newCall(req).execute().use { resp ->
+                            val rawBody = resp.body?.string().orEmpty()
                             if (resp.isSuccessful) {
-                                val rawBody = resp.body?.string().orEmpty()
-                                val text = JSONObject(rawBody).optJSONArray("candidates")
-                                    ?.optJSONObject(0)
-                                    ?.optJSONObject("content")
-                                    ?.optJSONArray("parts")
-                                    ?.optJSONObject(0)
-                                    ?.optString("text")
+                                val text = extractCandidateReplyText(rawBody)
                                 if (!text.isNullOrBlank()) {
                                     lastWorkingKey = apiKey
+                                    Log.d("TDTU_Chatbot", "Gemini connected via model=$model")
                                     return@withContext text
                                 }
+                                Log.w("TDTU_Chatbot", "Empty candidate text from model=$model")
+                            } else {
+                                Log.w("TDTU_Chatbot", "Gemini model=$model failed HTTP ${resp.code}")
                             }
                         }
-                    } catch (_: Exception) {
-                        // Try next fallback model or candidate key cleanly.
+                    } catch (e: Exception) {
+                        Log.w("TDTU_Chatbot", "Gemini model=$model exception: ${e.javaClass.simpleName}: ${e.message}")
                     }
                 }
             }
             null
         }
+
+    private fun extractCandidateReplyText(rawBody: String): String? {
+        val parts = JSONObject(rawBody).optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts") ?: return null
+        var fallback: String? = null
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            val txt = part.optString("text")
+            if (txt.isBlank()) continue
+            if (!part.optBoolean("thought", false)) {
+                return txt
+            }
+            if (fallback == null) fallback = txt
+        }
+        return fallback
+    }
 
     private suspend fun getGeminiResponse(
         userInput: String,
@@ -477,7 +499,7 @@ class ChatbotViewModel @Inject constructor(
             put("contents", contentsArray)
             put("generationConfig", JSONObject().apply {
                 put("temperature", 0.5)
-                put("maxOutputTokens", 1024)
+                put("maxOutputTokens", 2048)
             })
         }.toString()
 

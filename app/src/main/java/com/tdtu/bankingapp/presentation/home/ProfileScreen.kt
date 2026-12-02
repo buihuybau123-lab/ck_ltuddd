@@ -403,7 +403,7 @@ fun ProfileScreen(
                             Spacer(Modifier.width(4.dp))
                             Text(
                                 when {
-                                    hasFullFaceBio -> "Deep AI eKYC ($vecSize chiều MobileFaceNet)"
+                                    hasFullFaceBio -> "InsightFace ArcFace ($vecSize chiều)"
                                     hasLegacyFaceBio -> "eKYC cũ ($vecSize chiều) — cần nâng cấp Deep AI"
                                     user?.isEkycVerified == true -> "Thiếu dữ liệu khuôn mặt — cần chụp lại"
                                     else -> "Chưa xác thực khuôn mặt eKYC"

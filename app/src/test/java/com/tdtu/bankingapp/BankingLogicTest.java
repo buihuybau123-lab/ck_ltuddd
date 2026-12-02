@@ -97,24 +97,30 @@ public class BankingLogicTest {
         List<Double> enrolledGeo = Arrays.asList(0.01, 0.42, 0.00, 0.78, 0.72, 0.36, 0.80, 0.81, 2.05, 1.24, 0.92, 1.32);
         List<Double> enrolled = new ArrayList<>(enrolledGeo);
         List<Double> samePerson = new ArrayList<>(Arrays.asList(0.02, 0.43, -0.01, 0.79, 0.73, 0.35, 0.81, 0.79, 2.08, 1.26, 0.93, 1.30));
-        // Lookalike: identical 12-D geometry, completely different 192-D deep neural embedding
+        // Lookalike: identical 12-D geometry, completely different 512-D ArcFace neural embedding
         List<Double> lookalikeDiffPerson = new ArrayList<>(enrolledGeo);
+        List<Double> legacy204Profile = new ArrayList<>(enrolledGeo);
 
-        for (int i = 0; i < 192; i++) {
+        for (int i = 0; i < 512; i++) {
             double base = Math.sin(i * 0.37 + 0.5);
             double jitter = base + 0.04 * Math.cos(i * 1.1);
             double imposter = Math.cos(i * 1.73 - 0.9);
             enrolled.add(base);
             samePerson.add(jitter);
             lookalikeDiffPerson.add(imposter);
+            if (i < 192) {
+                legacy204Profile.add(base);
+            }
         }
 
         assertTrue(FaceVectorHelper.hasDeepProfile(enrolled));
+        assertFalse(FaceVectorHelper.hasDeepProfile(legacy204Profile));
         assertFalse(FaceVectorHelper.hasDeepProfile(enrolledGeo));
         assertTrue(FaceVectorHelper.isFaceMatch(enrolled, samePerson));
         assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, samePerson) >= 85);
         assertFalse(FaceVectorHelper.isFaceMatch(enrolled, lookalikeDiffPerson));
         assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, lookalikeDiffPerson) < 45);
+        assertFalse(FaceVectorHelper.isFaceMatch(legacy204Profile, legacy204Profile));
         assertFalse(FaceVectorHelper.isFaceMatch(enrolledGeo, enrolledGeo));
         assertFalse(FaceVectorHelper.isFaceMatch(Collections.emptyList(), samePerson));
         assertFalse(FaceVectorHelper.isFaceMatch(enrolled, Collections.emptyList()));
@@ -480,27 +486,27 @@ public class BankingLogicTest {
         assertEquals(0.82, mirrored.get(6), 0.0001);
         assertEquals(0.80, mirrored.get(7), 0.0001);
 
-        double[] u = new double[192];
-        double[] orth = new double[192];
+        double[] u = new double[512];
+        double[] orth = new double[512];
         double normU = 0.0;
-        for (int i = 0; i < 192; i++) {
+        for (int i = 0; i < 512; i++) {
             u[i] = Math.sin(i * 0.37 + 0.5);
             normU += u[i] * u[i];
             orth[i] = Math.cos(i * 1.73 - 0.9);
         }
         normU = Math.sqrt(normU);
         double dotUO = 0.0;
-        for (int i = 0; i < 192; i++) {
+        for (int i = 0; i < 512; i++) {
             u[i] /= normU;
             dotUO += u[i] * orth[i];
         }
         double normO = 0.0;
-        for (int i = 0; i < 192; i++) {
+        for (int i = 0; i < 512; i++) {
             orth[i] -= dotUO * u[i];
             normO += orth[i] * orth[i];
         }
         normO = Math.sqrt(normO);
-        for (int i = 0; i < 192; i++) {
+        for (int i = 0; i < 512; i++) {
             orth[i] /= normO;
         }
 
@@ -508,19 +514,20 @@ public class BankingLogicTest {
         List<Double> naturalSamePerson = new ArrayList<>(smileGeo);
         List<Double> stranger = new ArrayList<>(enrolledGeo);
 
-        double cosSame = 0.65;
+        double cosSame = 0.68;
         double sinSame = Math.sqrt(1.0 - cosSame * cosSame);
         double cosStranger = 0.42;
         double sinStranger = Math.sqrt(1.0 - cosStranger * cosStranger);
 
-        for (int i = 0; i < 192; i++) {
+        for (int i = 0; i < 512; i++) {
             enrolled.add(u[i]);
             naturalSamePerson.add(cosSame * u[i] + sinSame * orth[i]);
             stranger.add(cosStranger * u[i] + sinStranger * orth[i]);
         }
 
         assertTrue(FaceVectorHelper.isFaceMatch(enrolled, naturalSamePerson));
-        assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, naturalSamePerson) >= 70);
+        assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, naturalSamePerson) >= 85);
         assertFalse(FaceVectorHelper.isFaceMatch(enrolled, stranger));
+        assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, stranger) < 55);
     }
 }

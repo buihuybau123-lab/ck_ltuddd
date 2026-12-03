@@ -1,5 +1,6 @@
 package com.tdtu.bankingapp.di
 
+import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
@@ -10,6 +11,7 @@ import com.tdtu.bankingapp.domain.repository.AuthRepository
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import javax.inject.Singleton
 
@@ -28,10 +30,11 @@ object AppModule {
 
     @Provides @Singleton
     fun provideAuthRepository(
+        @ApplicationContext appContext: Context,
         auth: FirebaseAuth,
         firestore: FirebaseFirestore,
         storage: FirebaseStorage
-    ): AuthRepository = AuthRepositoryImpl(auth, firestore, storage)
+    ): AuthRepository = AuthRepositoryImpl(appContext, auth, firestore, storage)
 
     @Provides @Singleton
     fun provideAccountRepository(

@@ -73,7 +73,7 @@ fun RegisterScreen(
             }
             Spacer(Modifier.height(10.dp))
             Text("TDTU Banking", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
-            Text("Mở tài khoản trực tuyến trong 1 phút", fontSize = 12.sp, color = Color.White.copy(0.7f))
+            Text("Đăng ký hồ sơ khách hàng & eKYC trực tuyến", fontSize = 12.sp, color = Color.White.copy(0.7f))
 
             Spacer(Modifier.height(20.dp))
 

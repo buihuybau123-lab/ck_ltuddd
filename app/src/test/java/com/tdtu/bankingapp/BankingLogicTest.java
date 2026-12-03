@@ -11,6 +11,7 @@ import com.tdtu.bankingapp.data.model.User;
 import com.tdtu.bankingapp.util.BankingFormatters;
 import com.tdtu.bankingapp.util.BankingNotificationHelper;
 import com.tdtu.bankingapp.util.FaceVectorHelper;
+import com.tdtu.bankingapp.util.OtpDeliveryService;
 import com.tdtu.bankingapp.util.PasswordStrengthHelper;
 import com.tdtu.bankingapp.util.PendingAction;
 import com.tdtu.bankingapp.util.PendingTransactionHolder;
@@ -529,5 +530,86 @@ public class BankingLogicTest {
         assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, naturalSamePerson) >= 85);
         assertFalse(FaceVectorHelper.isFaceMatch(enrolled, stranger));
         assertTrue(FaceVectorHelper.computeMatchScorePercent(enrolled, stranger) < 55);
+    }
+
+    @Test
+    public void notificationHelperPersistsHistoryPerUserAcrossLogoutAndIsolatesUsers() {
+        final java.util.Map<String, String> fakePrefs = new java.util.HashMap<>();
+        BankingNotificationHelper.HistoryStore fakeStore = new BankingNotificationHelper.HistoryStore() {
+            @Override
+            public String load(String uid) {
+                return fakePrefs.get(uid);
+            }
+
+            @Override
+            public void save(String uid, String serialized) {
+                fakePrefs.put(uid, serialized);
+            }
+
+            @Override
+            public void remove(String uid) {
+                fakePrefs.remove(uid);
+            }
+        };
+
+        BankingNotificationHelper.setHistoryStoreForTest(fakeStore);
+        try {
+            // User A logs in and receives notifications
+            BankingNotificationHelper.bindUserSession(null, "uid-user-a");
+            BankingNotificationHelper.recordInAppNotification("Chuyển khoản thành công", "Chuyển 1,000,000 ₫");
+            BankingNotificationHelper.recordInAppNotification("Nhận tiền chuyển khoản", "Nhận +2,000,000 ₫");
+            assertEquals(2, BankingNotificationHelper.getHistory().size());
+            assertEquals(2, BankingNotificationHelper.getUnreadCount());
+
+            // User A logs out -> RAM cleared, persisted store remains intact
+            BankingNotificationHelper.onUserLogout();
+            assertEquals(0, BankingNotificationHelper.getHistory().size());
+
+            // User B logs in -> does not see User A notifications
+            BankingNotificationHelper.bindUserSession(null, "uid-user-b");
+            assertEquals(0, BankingNotificationHelper.getHistory().size());
+            BankingNotificationHelper.recordInAppNotification("Nạp ĐT", "Nạp +100,000 ₫");
+            BankingNotificationHelper.onUserLogout();
+
+            // User A logs back in -> old notifications restored cleanly
+            BankingNotificationHelper.bindUserSession(null, "uid-user-a");
+            assertEquals(2, BankingNotificationHelper.getHistory().size());
+            assertEquals("Nhận tiền chuyển khoản", BankingNotificationHelper.getHistory().get(0).getTitle());
+            assertEquals("Chuyển khoản thành công", BankingNotificationHelper.getHistory().get(1).getTitle());
+
+            // Explicit clearHistory deletes only User A notifications
+            BankingNotificationHelper.clearHistory();
+            assertEquals(0, BankingNotificationHelper.getHistory().size());
+            BankingNotificationHelper.bindUserSession(null, "uid-user-b");
+            assertEquals(1, BankingNotificationHelper.getHistory().size());
+        } finally {
+            BankingNotificationHelper.setHistoryStoreForTest(null);
+        }
+    }
+
+    @Test
+    public void otpRateLimiterAllowsSingleSendAndBlocksSpamBurstsInsideCooldown() {
+        OtpDeliveryService.clearSendSlotsForTest();
+        try {
+            long t0 = 1_700_000_000_000L;
+            String session1 = "otp-session-1";
+            String session2 = "otp-session-2";
+
+            // First click acquires slot; rapid burst / repeat clicks inside 60s are blocked
+            assertTrue(OtpDeliveryService.tryAcquireSendSlot(session1, t0, OtpDeliveryService.OTP_COOLDOWN_MS));
+            assertFalse(OtpDeliveryService.tryAcquireSendSlot(session1, t0 + 50, OtpDeliveryService.OTP_COOLDOWN_MS));
+            assertFalse(OtpDeliveryService.tryAcquireSendSlot(session1, t0 + 15_000, OtpDeliveryService.OTP_COOLDOWN_MS));
+            assertEquals(45L, OtpDeliveryService.getRemainingCooldownSeconds(session1, t0 + 15_000, OtpDeliveryService.OTP_COOLDOWN_MS));
+
+            // Independent session/transaction is unaffected
+            assertTrue(OtpDeliveryService.tryAcquireSendSlot(session2, t0 + 100, OtpDeliveryService.OTP_COOLDOWN_MS));
+
+            // Releasing slot (e.g. failed email delivery) allows retry; expiry after 60s allows resend
+            OtpDeliveryService.releaseSendSlot(session2);
+            assertTrue(OtpDeliveryService.tryAcquireSendSlot(session2, t0 + 200, OtpDeliveryService.OTP_COOLDOWN_MS));
+            assertTrue(OtpDeliveryService.tryAcquireSendSlot(session1, t0 + 60_000, OtpDeliveryService.OTP_COOLDOWN_MS));
+        } finally {
+            OtpDeliveryService.clearSendSlotsForTest();
+        }
     }
 }

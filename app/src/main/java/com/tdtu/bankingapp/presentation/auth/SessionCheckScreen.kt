@@ -83,7 +83,14 @@ class SessionViewModel @Inject constructor(
                 return@launch
             }
             when (val res = authRepository.getUserById(uid)) {
-                is Result.Success -> _state.value = SessionState.RequireUnlock(res.data)
+                is Result.Success -> {
+                    if (!res.data.isActive) {
+                        authRepository.logout()
+                        _state.value = SessionState.Unauthenticated
+                    } else {
+                        _state.value = SessionState.RequireUnlock(res.data)
+                    }
+                }
                 is Result.Error -> {
                     authRepository.logout()
                     _state.value = SessionState.Unauthenticated

@@ -9,8 +9,15 @@ object OtpDeliveryHelper {
         context: Context,
         email: String,
         otpCode: String,
-        amountText: String
-    ): String = withContext(Dispatchers.IO) {
-        OtpDeliveryService.deliverOtpBlocking(context, email, otpCode, amountText)
+        amountText: String,
+        allowDeviceNotification: Boolean = true
+    ): OtpDeliveryService.OtpDeliveryResult = withContext(Dispatchers.IO) {
+        OtpDeliveryService.deliverOtpBlocking(
+            context,
+            email,
+            otpCode,
+            amountText,
+            allowDeviceNotification
+        )
     }
 }

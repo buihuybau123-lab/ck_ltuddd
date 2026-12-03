@@ -22,6 +22,7 @@ public class User {
     private boolean fingerprintEnabled = false;
     private long fingerprintRegisteredAt = 0L;
     private String fingerprintPublicKey = "";
+    private boolean active = true;
     private Timestamp createdAt = Timestamp.now();
 
     public User() {
@@ -43,6 +44,7 @@ public class User {
         this.fingerprintEnabled = other.fingerprintEnabled;
         this.fingerprintRegisteredAt = other.fingerprintRegisteredAt;
         this.fingerprintPublicKey = other.fingerprintPublicKey;
+        this.active = other.active;
         this.createdAt = other.createdAt != null ? other.createdAt : Timestamp.now();
     }
 
@@ -109,6 +111,11 @@ public class User {
     public void setFingerprintPublicKey(String fingerprintPublicKey) {
         this.fingerprintPublicKey = fingerprintPublicKey != null ? fingerprintPublicKey : "";
     }
+
+    @PropertyName("active")
+    public boolean isActive() { return active; }
+    @PropertyName("active")
+    public void setActive(boolean active) { this.active = active; }
 
     public Timestamp getCreatedAt() { return createdAt; }
     public void setCreatedAt(Timestamp createdAt) {

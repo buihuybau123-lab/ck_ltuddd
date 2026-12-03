@@ -4,7 +4,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import com.tdtu.bankingapp.BuildConfig
 import com.tdtu.bankingapp.data.model.Account
 import com.tdtu.bankingapp.data.model.AccountType
@@ -125,32 +127,26 @@ class ChatbotViewModel @Inject constructor(
 
     init {
         contextLoadJob = loadUserBankingContext()
-        checkApiConnection()
+        checkApiConnection(forceRefreshRemote = false)
     }
 
     /**
-     * Resolves candidate Gemini API keys from Firestore shared config (`app_config/chatbot`)
-     * and local build config (`BuildConfig.GEMINI_API_KEY`) without hardcoding secrets in Git.
+     * Resolves candidate Gemini API keys from Firestore shared config (`app_config/chatbot`
+     * with compatibility fallbacks) and `BuildConfig.GEMINI_API_KEY`.
      */
-    private suspend fun resolveCandidateApiKeys(): List<String> {
+    private suspend fun resolveCandidateApiKeys(forceRefreshRemote: Boolean = false): List<String> {
         val localKey = BuildConfig.GEMINI_API_KEY.trim().trim('"', '\'')
-        if ((!hasLoadedRemoteConfig || (cachedRemoteApiKey.isEmpty() && localKey.isEmpty()))
-            && auth.currentUser != null
-        ) {
-            try {
-                val doc = withTimeoutOrNull(4_000L) {
-                    firestore.collection("app_config").document("chatbot").get().await()
-                }
-                val remote = (doc?.getString("geminiApiKey") ?: doc?.getString("apiKey") ?: "")
-                    .trim().trim('"', '\'')
-                if (remote.isNotEmpty()) {
-                    cachedRemoteApiKey = remote
-                }
-                if (remote.isNotEmpty() || localKey.isNotEmpty()) {
-                    hasLoadedRemoteConfig = true
-                }
-            } catch (e: Exception) {
-                Log.w("TDTU_Chatbot", "Remote config unavailable (${e.javaClass.simpleName})")
+        val shouldQueryRemote = forceRefreshRemote ||
+            !hasLoadedRemoteConfig ||
+            (cachedRemoteApiKey.isEmpty() && localKey.isEmpty())
+
+        if (shouldQueryRemote && auth.currentUser != null) {
+            val fetched = fetchRemoteGeminiKey(forceRefreshRemote)
+            if (fetched.isNotEmpty()) {
+                cachedRemoteApiKey = fetched
+                hasLoadedRemoteConfig = true
+            } else if (localKey.isNotEmpty()) {
+                hasLoadedRemoteConfig = true
             }
         }
         return listOfNotNull(lastWorkingKey, cachedRemoteApiKey, localKey)
@@ -159,12 +155,73 @@ class ChatbotViewModel @Inject constructor(
             .distinct()
     }
 
-    private fun checkApiConnection() {
+    private suspend fun fetchRemoteGeminiKey(preferServer: Boolean): String {
+        val sources = if (preferServer) listOf(Source.SERVER, Source.DEFAULT) else listOf(Source.DEFAULT, Source.SERVER)
+        for (src in sources) {
+            try {
+                val found = withTimeoutOrNull(12_000L) {
+                    val primaryDoc = runCatching {
+                        firestore.collection("app_config").document("chatbot").get(src).await()
+                    }.getOrNull()
+                    extractKeyFromDoc(primaryDoc).ifEmpty {
+                        val appConfigDocs = runCatching {
+                            firestore.collection("app_config").limit(5).get(src).await().documents
+                        }.getOrDefault(emptyList())
+                        appConfigDocs.firstNotNullOfOrNull { doc ->
+                            extractKeyFromDoc(doc).takeIf { it.isNotEmpty() }
+                        }.orEmpty()
+                    }.ifEmpty {
+                        // Compatibility fallback if chatbot config doc was placed under accounts/chatbot
+                        val legacyDoc = runCatching {
+                            firestore.collection("accounts").document("chatbot").get(src).await()
+                        }.getOrNull()
+                        extractKeyFromDoc(legacyDoc)
+                    }
+                }
+                if (!found.isNullOrEmpty()) {
+                    return found
+                }
+            } catch (e: Exception) {
+                Log.w("TDTU_Chatbot", "Remote key lookup (${src.name}) failed: ${e.javaClass.simpleName}")
+            }
+        }
+        return ""
+    }
+
+    private fun extractKeyFromDoc(doc: DocumentSnapshot?): String {
+        if (doc == null || !doc.exists()) return ""
+        val named = listOf("geminiApiKey", "apiKey", "GEMINI_API_KEY", "key")
+            .firstNotNullOfOrNull { field ->
+                doc.getString(field)?.trim()?.trim('"', '\'')?.takeIf { it.isNotEmpty() }
+            }
+        if (!named.isNullOrEmpty()) return named
+
+        val fromValues = doc.data?.values
+            ?.mapNotNull { it as? String }
+            ?.map { it.trim().trim('"', '\'') }
+            ?.firstOrNull { it.startsWith("AQ.") || it.startsWith("AIza") }
+        if (!fromValues.isNullOrEmpty()) return fromValues
+
+        // Fallback if the key was accidentally pasted into the Firestore field name instead of its value.
+        return doc.data?.keys
+            ?.map { it.trim().trim('"', '\'') }
+            ?.firstOrNull { it.startsWith("AQ.") || it.startsWith("AIza") }
+            .orEmpty()
+    }
+
+    fun retryApiConnection() {
+        checkApiConnection(forceRefreshRemote = true)
+    }
+
+    private fun checkApiConnection(forceRefreshRemote: Boolean = false) {
         _apiStatus.value = ChatbotApiStatus(isConnected = false, isChecking = true)
         viewModelScope.launch {
-            val candidateKeys = resolveCandidateApiKeys()
+            val candidateKeys = resolveCandidateApiKeys(forceRefreshRemote = forceRefreshRemote)
             if (candidateKeys.isEmpty()) {
-                Log.w("TDTU_Chatbot", "No Gemini API key configured in remote config or BuildConfig")
+                Log.w(
+                    "TDTU_Chatbot",
+                    "No Gemini API key found (authSignedIn=${auth.currentUser != null}, hasLocal=${BuildConfig.GEMINI_API_KEY.isNotBlank()})"
+                )
                 _apiStatus.value = ChatbotApiStatus(isConnected = false, isChecking = false)
                 return@launch
             }

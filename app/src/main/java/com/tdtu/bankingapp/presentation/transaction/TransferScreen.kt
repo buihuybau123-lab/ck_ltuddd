@@ -154,8 +154,8 @@ class TransferViewModel @Inject constructor(
 
             val source = _uiState.value.sourceAccount
             val fee = if (bankName == "TDTU Bank") 0.0 else 11000.0
-            if (source == null) {
-                _uiState.value = _uiState.value.copy(isLoading = false, error = "Không tìm thấy tài khoản nguồn")
+            if (source == null || !source.isActive) {
+                _uiState.value = _uiState.value.copy(isLoading = false, error = "Tài khoản nguồn không tồn tại hoặc đã bị khóa")
                 return@launch
             }
             if (source.accountNumber == cleanTarget) {
@@ -177,7 +177,7 @@ class TransferViewModel @Inject constructor(
                 if (lookup == null) {
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
-                        error = "Không tìm thấy số tài khoản $cleanTarget tại TDTU Bank"
+                        error = "Số tài khoản $cleanTarget không tồn tại hoặc đã bị khóa tại TDTU Bank"
                     )
                     return@launch
                 }
@@ -423,7 +423,7 @@ fun TransferScreen(
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.ErrorOutline, null, tint = BankRed, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Số tài khoản không tồn tại tại TDTU Bank", fontSize = 12.sp, color = BankRed)
+                        Text("Số tài khoản không tồn tại hoặc đã bị khóa tại TDTU Bank", fontSize = 12.sp, color = BankRed)
                     }
                 }
             }

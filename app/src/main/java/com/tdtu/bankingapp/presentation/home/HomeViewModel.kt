@@ -5,18 +5,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
 import com.tdtu.bankingapp.data.model.Account
-import com.tdtu.bankingapp.data.model.AccountType
 import com.tdtu.bankingapp.data.model.Transaction
 import com.tdtu.bankingapp.data.model.TransactionStatus
 import com.tdtu.bankingapp.data.model.TransactionType
 import com.tdtu.bankingapp.data.model.User
-import com.tdtu.bankingapp.data.model.UserRole
 import com.tdtu.bankingapp.domain.repository.AccountRepository
 import com.tdtu.bankingapp.domain.repository.AuthRepository
 import com.tdtu.bankingapp.util.BankingNotificationHelper
 import com.tdtu.bankingapp.util.PendingAction
 import com.tdtu.bankingapp.util.PendingTransactionHolder
-import com.tdtu.bankingapp.util.Result
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,14 +47,13 @@ class HomeViewModel @Inject constructor(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private var hasCheckedInitialAccount = false
-
     init {
         loadUserData()
     }
 
     private fun loadUserData() {
         val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
+        BankingNotificationHelper.bindUserSession(appContext, uid)
         observeAllTransactions()
         viewModelScope.launch {
             authRepository.getCurrentUserFlow().collect { user ->
@@ -72,24 +68,6 @@ class HomeViewModel @Inject constructor(
                     accounts.none { it.accountId == _selectedStatsAccountId.value }
                 ) {
                     _selectedStatsAccountId.value = "ALL"
-                }
-
-                // Ensure every customer starts with at least 1 default Checking account on initial entry
-                if (!hasCheckedInitialAccount) {
-                    hasCheckedInitialAccount = true
-                    if (accounts.isEmpty()) {
-                        val userRes = authRepository.getUserById(uid)
-                        val isCustomer = userRes is Result.Success && userRes.data.toRole() == UserRole.CUSTOMER
-                        if (isCustomer) {
-                            accountRepository.createAccount(
-                                Account().apply {
-                                    userId = uid
-                                    type = AccountType.CHECKING.name
-                                    balance = 5_000_000.0
-                                }
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -191,17 +169,6 @@ class HomeViewModel @Inject constructor(
 
     fun setSelectedStatsAccountId(accountId: String) {
         _selectedStatsAccountId.value = accountId
-    }
-
-    fun queueCreateAccount(accountType: AccountType, initialBalance: Double) {
-        val uid = FirebaseAuth.getInstance().currentUser?.uid ?: return
-        pendingHolder.set(
-            PendingAction.CreateAccount(
-                userId = uid,
-                accountType = accountType,
-                initialBalance = initialBalance
-            )
-        )
     }
 
     fun queueDeleteAccount(account: Account) {

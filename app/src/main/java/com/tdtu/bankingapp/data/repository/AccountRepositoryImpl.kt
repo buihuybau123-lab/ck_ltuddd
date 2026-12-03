@@ -31,11 +31,14 @@ class AccountRepositoryImpl @Inject constructor(
     private val usersCol = firestore.collection("users")
     private val beneficiariesCol = firestore.collection("beneficiaries")
 
+    private fun Account?.isUsableAccount(): Boolean =
+        this != null && isActive && userId.isNotBlank() && accountNumber.isNotBlank()
+
     override suspend fun getAccountsByUser(userId: String): Result<List<Account>> {
         return try {
             val snap = accountsCol.whereEqualTo("userId", userId).get().await()
             val list = snap.toObjects(Account::class.java)
-                .filter { it.isActive && it.userId.isNotBlank() && it.accountNumber.isNotBlank() }
+                .filter { it.isUsableAccount() }
             Result.Success(list)
         } catch (e: Exception) { Result.Error(e) }
     }
@@ -44,7 +47,7 @@ class AccountRepositoryImpl @Inject constructor(
         val listener = accountsCol.whereEqualTo("userId", userId)
             .addSnapshotListener { snap, _ ->
                 val list = snap?.toObjects(Account::class.java)
-                    ?.filter { it.isActive && it.userId.isNotBlank() && it.accountNumber.isNotBlank() }
+                    ?.filter { it.isUsableAccount() }
                     ?: emptyList()
                 trySend(list)
             }
@@ -55,15 +58,16 @@ class AccountRepositoryImpl @Inject constructor(
         return try {
             val doc = accountsCol.document(accountId).get().await()
             val account = doc.toObject(Account::class.java)
-            if (account != null) Result.Success(account)
-            else Result.Error(Exception("Account not found"))
+            if (account != null && account.isUsableAccount()) Result.Success(account)
+            else Result.Error(Exception("Tài khoản không tồn tại hoặc đã bị khóa"))
         } catch (e: Exception) { Result.Error(e) }
     }
 
     override fun getAccountByIdFlow(accountId: String): Flow<Account?> = callbackFlow {
         val listener = accountsCol.document(accountId)
             .addSnapshotListener { snap, _ ->
-                trySend(snap?.toObject(Account::class.java))
+                val acc = snap?.toObject(Account::class.java)
+                trySend(if (acc.isUsableAccount()) acc else null)
             }
         awaitClose { listener.remove() }
     }
@@ -71,9 +75,8 @@ class AccountRepositoryImpl @Inject constructor(
     override suspend fun getAccountByNumber(accountNumber: String): Result<Account?> {
         return try {
             val clean = accountNumber.trim().replace(" ", "")
-            val snap = accountsCol.whereEqualTo("accountNumber", clean)
-                .limit(1).get().await()
-            Result.Success(snap.toObjects(Account::class.java).firstOrNull())
+            val snap = accountsCol.whereEqualTo("accountNumber", clean).get().await()
+            Result.Success(snap.toObjects(Account::class.java).firstOrNull { it.isUsableAccount() })
         } catch (e: Exception) { Result.Error(e) }
     }
 
@@ -81,12 +84,15 @@ class AccountRepositoryImpl @Inject constructor(
         return try {
             val clean = accountNumber.trim().replace(" ", "")
             if (clean.length < 6) return Result.Success(null)
-            val snap = accountsCol.whereEqualTo("accountNumber", clean)
-                .limit(1).get().await()
-            val account = snap.toObjects(Account::class.java).firstOrNull()
+            val snap = accountsCol.whereEqualTo("accountNumber", clean).get().await()
+            val account = snap.toObjects(Account::class.java).firstOrNull { it.isUsableAccount() }
                 ?: return Result.Success(null)
             val userDoc = usersCol.document(account.userId).get().await()
-            val fullName = userDoc.getString("fullName") ?: "Khách hàng TDTU Bank"
+            if (!userDoc.exists() || userDoc.getBoolean("active") == false) {
+                return Result.Success(null)
+            }
+            val fullName = userDoc.getString("fullName")?.takeIf { it.isNotBlank() }
+                ?: "Khách hàng TDTU Bank"
             Result.Success(Pair(account, fullName))
         } catch (e: Exception) { Result.Error(e) }
     }
@@ -141,7 +147,24 @@ class AccountRepositoryImpl @Inject constructor(
 
     override suspend fun deleteAccount(accountId: String): Result<Unit> {
         return try {
+            val accSnap = accountsCol.document(accountId).get().await()
+            val accNumber = accSnap.getString("accountNumber")?.trim() ?: ""
             accountsCol.document(accountId).delete().await()
+            if (accNumber.isNotEmpty()) {
+                try {
+                    val benSnap = beneficiariesCol
+                        .whereEqualTo("accountNumber", accNumber)
+                        .get()
+                        .await()
+                    benSnap.documents.forEach { doc ->
+                        val bank = doc.getString("bankName") ?: ""
+                        if (bank == "TDTU Bank" || bank.isBlank()) {
+                            doc.reference.delete().await()
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
             Result.Success(Unit)
         } catch (e: Exception) { Result.Error(e) }
     }
@@ -152,6 +175,9 @@ class AccountRepositoryImpl @Inject constructor(
             firestore.runTransaction { tx ->
                 val ref = accountsCol.document(accountId)
                 val snap = tx.get(ref)
+                if (!snap.exists() || snap.getBoolean("active") == false) {
+                    throw Exception("Tài khoản không tồn tại hoặc đã bị khóa")
+                }
                 val current = snap.getDouble("balance") ?: 0.0
                 val accNumber = snap.getString("accountNumber") ?: ""
                 tx.update(ref, "balance", current + amount)
@@ -180,6 +206,9 @@ class AccountRepositoryImpl @Inject constructor(
             firestore.runTransaction { tx ->
                 val ref = accountsCol.document(accountId)
                 val snap = tx.get(ref)
+                if (!snap.exists() || snap.getBoolean("active") == false) {
+                    throw Exception("Tài khoản không tồn tại hoặc đã bị khóa")
+                }
                 val current = snap.getDouble("balance") ?: 0.0
                 if (current < amount) throw Exception("Số dư không đủ")
                 tx.update(ref, "balance", current - amount)
@@ -233,6 +262,9 @@ class AccountRepositoryImpl @Inject constructor(
             firestore.runTransaction { tx ->
                 val ref = accountsCol.document(accountId)
                 val snap = tx.get(ref)
+                if (!snap.exists() || snap.getBoolean("active") == false) {
+                    throw Exception("Tài khoản không tồn tại hoặc đã bị khóa")
+                }
                 val current = snap.getDouble("balance") ?: 0.0
                 if (current < bill.amount) throw Exception("Số dư không đủ để thanh toán hóa đơn")
                 tx.update(ref, "balance", current - bill.amount)
@@ -337,6 +369,12 @@ class AccountRepositoryImpl @Inject constructor(
                 val toSnap = toRef?.let { firestoreTx.get(it) }
 
                 val fromBalance = fromSnap.getDouble("balance") ?: 0.0
+                if (!fromSnap.exists() || fromSnap.getBoolean("active") == false) {
+                    throw Exception("Tài khoản nguồn không tồn tại hoặc đã bị khóa")
+                }
+                if (toRef != null && (toSnap == null || !toSnap.exists() || toSnap.getBoolean("active") == false)) {
+                    throw Exception("Tài khoản người nhận không tồn tại hoặc đã bị khóa")
+                }
                 val totalDebit = transaction.amount + transaction.fee
                 if (fromBalance < totalDebit) {
                     throw Exception("Số dư không đủ để thực hiện giao dịch")

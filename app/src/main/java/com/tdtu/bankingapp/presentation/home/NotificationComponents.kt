@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.google.firebase.auth.FirebaseAuth
 import com.tdtu.bankingapp.presentation.theme.*
 import com.tdtu.bankingapp.util.BankingNotificationHelper
 
@@ -53,9 +54,19 @@ fun RequestNotificationPermissionOnce() {
 fun NotificationBellAction(
     tint: Color = Color.White
 ) {
+    val context = LocalContext.current
+    val currentUid = remember { FirebaseAuth.getInstance().currentUser?.uid }
     var notifications by remember { mutableStateOf(BankingNotificationHelper.getHistory()) }
     var unreadCount by remember { mutableIntStateOf(BankingNotificationHelper.getUnreadCount()) }
     var showDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(currentUid) {
+        if (!currentUid.isNullOrBlank()) {
+            BankingNotificationHelper.bindUserSession(context, currentUid)
+            notifications = BankingNotificationHelper.getHistory()
+            unreadCount = BankingNotificationHelper.getUnreadCount()
+        }
+    }
 
     DisposableEffect(Unit) {
         val listener = Runnable {

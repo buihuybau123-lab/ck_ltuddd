@@ -20,6 +20,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import android.content.Context
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
 import com.tdtu.bankingapp.data.model.*
 import com.tdtu.bankingapp.domain.repository.AccountRepository
 import com.tdtu.bankingapp.domain.repository.AuthRepository
@@ -87,6 +88,7 @@ class OfficerViewModel @Inject constructor(
     }
 
     fun loadOfficerData() {
+        BankingNotificationHelper.bindUserSession(appContext, FirebaseAuth.getInstance().currentUser?.uid)
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             coroutineScope {
@@ -523,6 +525,7 @@ fun OfficerDashboardScreen(
                                             Spacer(Modifier.width(6.dp))
                                             Surface(
                                                 color = when {
+                                                    !cust.isActive -> Color(0xFFFEE2E2)
                                                     hasFullBio -> BankGreen.copy(0.12f)
                                                     hasLegacyBio -> Color(0xFFFEF3C7)
                                                     else -> Color(0xFFFEE2E2)
@@ -531,6 +534,7 @@ fun OfficerDashboardScreen(
                                             ) {
                                                 Text(
                                                     when {
+                                                        !cust.isActive -> "Đã khóa"
                                                         hasFullBio -> "Deep AI"
                                                         hasLegacyBio -> "eKYC cũ"
                                                         else -> "Cần eKYC"
@@ -538,6 +542,7 @@ fun OfficerDashboardScreen(
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = when {
+                                                        !cust.isActive -> BankRed
                                                         hasFullBio -> BankGreen
                                                         hasLegacyBio -> Color(0xFFB45309)
                                                         else -> BankRed

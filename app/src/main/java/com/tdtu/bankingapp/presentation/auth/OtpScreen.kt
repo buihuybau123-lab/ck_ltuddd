@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 enum class TwoFactorMethod { SENT_OTP, SMART_OTP_PIN }
@@ -56,6 +57,7 @@ data class OtpUiState(
     val user: User? = null,
     val isLoadingUser: Boolean = true,
     val isLoading: Boolean = false,
+    val isSendingOtp: Boolean = false,
     val error: String? = null,
     val deliveryNotice: String? = null,
     val sentOtpExpiresAt: Long = 0L,
@@ -76,6 +78,7 @@ class OtpViewModel @Inject constructor(
     val uiState: StateFlow<OtpUiState> = _uiState.asStateFlow()
 
     private var activeSentOtp: String = ""
+    private val otpSessionKey = "otp_${UUID.randomUUID()}"
 
     val pendingAction: PendingAction? get() = pendingHolder.get()
 
@@ -89,6 +92,7 @@ class OtpViewModel @Inject constructor(
             _uiState.value = _uiState.value.copy(isLoadingUser = false)
             return
         }
+        BankingNotificationHelper.bindUserSession(appContext, uid)
         viewModelScope.launch {
             when (val res = authRepository.getUserById(uid)) {
                 is Result.Success -> _uiState.value = _uiState.value.copy(
@@ -138,22 +142,46 @@ class OtpViewModel @Inject constructor(
     }
 
     fun sendOutOfBandOtp(context: Context, amountText: String) {
+        val now = System.currentTimeMillis()
+        if (_uiState.value.isSendingOtp || now < _uiState.value.sentOtpExpiresAt) {
+            return
+        }
+        if (!OtpDeliveryService.tryAcquireSendSlot(otpSessionKey, now, OtpDeliveryService.OTP_COOLDOWN_MS)) {
+            return
+        }
         val u = _uiState.value.user
         val otp = generateOtp()
         activeSentOtp = otp
-        val expiresAt = System.currentTimeMillis() + 60_000L
+        val expiresAt = now + OtpDeliveryService.OTP_COOLDOWN_MS
+        _uiState.value = _uiState.value.copy(
+            isSendingOtp = true,
+            sentOtpExpiresAt = expiresAt,
+            deliveryNotice = null,
+            error = null
+        )
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(error = null)
-            val notice = OtpDeliveryHelper.deliverOtp(
+            val res = OtpDeliveryHelper.deliverOtp(
                 context = context,
                 email = u?.email ?: "",
                 otpCode = otp,
-                amountText = amountText
+                amountText = amountText,
+                allowDeviceNotification = true
             )
-            _uiState.value = _uiState.value.copy(
-                deliveryNotice = notice,
-                sentOtpExpiresAt = expiresAt
-            )
+            if (res.isDelivered) {
+                _uiState.value = _uiState.value.copy(
+                    isSendingOtp = false,
+                    deliveryNotice = res.notice,
+                    sentOtpExpiresAt = expiresAt
+                )
+            } else {
+                OtpDeliveryService.releaseSendSlot(otpSessionKey)
+                activeSentOtp = ""
+                _uiState.value = _uiState.value.copy(
+                    isSendingOtp = false,
+                    sentOtpExpiresAt = 0L,
+                    error = res.notice
+                )
+            }
         }
     }
 
@@ -218,15 +246,6 @@ class OtpViewModel @Inject constructor(
                     bill = action.bill,
                     otp = otpSignature
                 )
-                is PendingAction.CreateAccount -> accountRepository.createAccount(
-                    Account().apply {
-                        userId = action.userId
-                        type = action.accountType.name
-                        balance = action.initialBalance
-                        interestRate = if (action.accountType == AccountType.SAVING) action.interestRate else 0.0
-                        savingTermMonths = if (action.accountType == AccountType.SAVING) 12 else 0
-                    }
-                )
                 is PendingAction.DeleteAccount -> accountRepository.deleteAccount(action.accountId)
             }
             when (result) {
@@ -260,15 +279,6 @@ class OtpViewModel @Inject constructor(
                             "Thanh toán ${action.bill.provider} thành công",
                             "Số tiền -${action.bill.amount.toVnd()} • Mã KH/ĐT: ${action.bill.accountCode}."
                         )
-                        is PendingAction.CreateAccount -> {
-                            val created = result.data as? Account
-                            val typeLabel = if (action.accountType == AccountType.SAVING) "Tiết kiệm" else "Thanh toán"
-                            BankingNotificationHelper.notifyOperationSuccess(
-                                appContext,
-                                "Mở tài khoản $typeLabel thành công",
-                                "Số TK: ${created?.accountNumber ?: "Mới"} • Số dư ban đầu: ${action.initialBalance.toVnd()}."
-                            )
-                        }
                         is PendingAction.DeleteAccount -> BankingNotificationHelper.notifyOperationSuccess(
                             appContext,
                             "Đóng tài khoản thành công",
@@ -309,12 +319,8 @@ fun OtpScreen(
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            viewModel.sendOutOfBandOtp(context, amount.toVnd())
-        } else {
-            viewModel.setError("Cần quyền Thông báo để nhận mã OTP gửi về máy")
-        }
+    ) { _ ->
+        viewModel.sendOutOfBandOtp(context, amount.toVnd())
     }
 
     val isHighValue = amount >= 5_000_000.0
@@ -542,20 +548,22 @@ fun OtpScreen(
                     Spacer(Modifier.height(10.dp))
                     var otpCountdown by remember(uiState.sentOtpExpiresAt) {
                         mutableIntStateOf(
-                            ((uiState.sentOtpExpiresAt - System.currentTimeMillis()) / 1000L)
+                            ((uiState.sentOtpExpiresAt - System.currentTimeMillis() + 999L) / 1000L)
                                 .toInt().coerceAtLeast(0)
                         )
                     }
                     LaunchedEffect(uiState.sentOtpExpiresAt) {
                         while (otpCountdown > 0) {
                             delay(1000)
-                            otpCountdown = ((uiState.sentOtpExpiresAt - System.currentTimeMillis()) / 1000L)
+                            otpCountdown = ((uiState.sentOtpExpiresAt - System.currentTimeMillis() + 999L) / 1000L)
                                 .toInt().coerceAtLeast(0)
                         }
                     }
 
                     OutlinedButton(
+                        enabled = !uiState.isSendingOtp && otpCountdown == 0,
                         onClick = {
+                            if (uiState.isSendingOtp || otpCountdown > 0) return@OutlinedButton
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                                 PackageManager.PERMISSION_GRANTED
@@ -568,13 +576,22 @@ fun OtpScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().height(46.dp)
                     ) {
-                        Icon(Icons.Default.NotificationsActive, null, tint = BankGold, modifier = Modifier.size(18.dp))
+                        if (uiState.isSendingOtp) {
+                            CircularProgressIndicator(Modifier.size(16.dp), color = BankGold, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.NotificationsActive, null, tint = BankGold, modifier = Modifier.size(18.dp))
+                        }
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (uiState.sentOtpExpiresAt == 0L) "Gửi mã OTP về thiết bị / Email"
-                            else if (otpCountdown > 0) "Gửi lại OTP (${otpCountdown}s)"
-                            else "Gửi lại mã OTP mới",
-                            color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+                            when {
+                                uiState.isSendingOtp -> "Đang gửi mã OTP..."
+                                otpCountdown > 0 -> "Đã gửi mã OTP • Chờ ${otpCountdown}s"
+                                uiState.sentOtpExpiresAt == 0L -> "Gửi mã OTP về thiết bị / Email"
+                                else -> "Gửi lại mã OTP mới"
+                            },
+                            color = if (!uiState.isSendingOtp && otpCountdown == 0) Color.White else Color.White.copy(alpha = 0.65f),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
                         )
                     }
 

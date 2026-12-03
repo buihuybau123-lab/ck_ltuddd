@@ -72,7 +72,6 @@ fun HomeScreen(
     var showLogoutDialog by remember { mutableStateOf(false) }
     var hideBalance by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
-    var showCreateAccountDialog by remember { mutableStateOf(false) }
     var accountToDelete by remember { mutableStateOf<Account?>(null) }
 
     accountToDelete?.let { acc ->
@@ -107,46 +106,6 @@ fun HomeScreen(
             snackbarHostState.showSnackbar(msg)
             viewModel.clearStatusMessage()
         }
-    }
-
-    if (showCreateAccountDialog) {
-        var newType by remember { mutableStateOf(AccountType.CHECKING) }
-        AlertDialog(
-            onDismissRequest = { showCreateAccountDialog = false },
-            title = { Text("Mở tài khoản mới (2FA)", fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Chọn loại tài khoản muốn mở. Hệ thống yêu cầu xác thực 2FA trước khi cấp số tài khoản mới.",
-                        fontSize = 13.sp, color = BankTextMuted
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = newType == AccountType.CHECKING,
-                            onClick = { newType = AccountType.CHECKING },
-                            label = { Text("Thanh toán") }
-                        )
-                        FilterChip(
-                            selected = newType == AccountType.SAVING,
-                            onClick = { newType = AccountType.SAVING },
-                            label = { Text("Tiết kiệm (6.5%)") }
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val initBal = if (newType == AccountType.CHECKING) 5_000_000.0 else 0.0
-                    viewModel.queueCreateAccount(newType, initBal)
-                    showCreateAccountDialog = false
-                    val label = if (newType == AccountType.CHECKING) "Mở TK Thanh toán" else "Mở TK Tiết kiệm"
-                    onNavigateToOtp(initBal, label)
-                }) { Text("Tiếp tục xác thực 2FA") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateAccountDialog = false }) { Text("Hủy") }
-            }
-        )
     }
 
     if (showLogoutDialog) {
@@ -201,8 +160,13 @@ fun HomeScreen(
     }
 
     val openStatistics: () -> Unit = {
-        if (accounts.isNotEmpty()) onNavigateToHistory(selectedStatsAccountId)
-        else showCreateAccountDialog = true
+        if (accounts.isNotEmpty()) {
+            onNavigateToHistory(selectedStatsAccountId)
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("Bạn chưa có tài khoản ngân hàng. Vui lòng liên hệ Nhân viên ngân hàng tại chi nhánh để mở tài khoản.")
+            }
+        }
     }
 
     RequestNotificationPermissionOnce()
@@ -408,8 +372,13 @@ fun HomeScreen(
                             onTransfer = {
                                 val first = accounts.firstOrNull { it.toAccountType() == AccountType.CHECKING }
                                     ?: accounts.firstOrNull()
-                                if (first != null) onNavigateToTransfer(first.accountId)
-                                else showCreateAccountDialog = true
+                                if (first != null) {
+                                    onNavigateToTransfer(first.accountId)
+                                } else {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Bạn chưa có tài khoản ngân hàng. Vui lòng liên hệ Nhân viên ngân hàng tại chi nhánh để mở tài khoản.")
+                                    }
+                                }
                             },
                             onUtilities = onNavigateToUtilities,
                             onMap = onNavigateToMap,
@@ -422,7 +391,7 @@ fun HomeScreen(
             // Accounts Section Moved First (Horizontal Tabs when multiple accounts)
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -444,11 +413,6 @@ fun HomeScreen(
                             }
                         }
                     }
-                    TextButton(onClick = { showCreateAccountDialog = true }) {
-                        Icon(Icons.Default.Add, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Mở thêm TK")
-                    }
                 }
             }
 
@@ -461,27 +425,30 @@ fun HomeScreen(
                         border = BorderStroke(1.dp, BankCardBorder)
                     ) {
                         Column(
-                            modifier = Modifier.fillMaxWidth().padding(28.dp),
+                            modifier = Modifier.fillMaxWidth().padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
-                                Icons.Default.AccountBalanceWallet, null,
-                                modifier = Modifier.size(48.dp), tint = BankBlue.copy(0.4f)
+                                Icons.Default.AccountBalance, null,
+                                modifier = Modifier.size(48.dp), tint = BankBlue.copy(0.45f)
                             )
                             Spacer(Modifier.height(10.dp))
-                            Text("Đang thiết lập hoặc chưa có tài khoản", fontWeight = FontWeight.SemiBold)
+                            Text("Bạn chưa có tài khoản ngân hàng", fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
                             Text(
-                                "Mở tài khoản mới với xác thực 2FA để giao dịch ngay",
-                                fontSize = 12.sp, color = BankTextMuted
+                                "Theo quy trình TDTU Banking, việc mở tài khoản (Thanh toán / Tiết kiệm / Vay thế chấp) do Nhân viên ngân hàng thực hiện trực tiếp tại quầy.",
+                                fontSize = 12.sp,
+                                color = BankTextMuted,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
                             )
                             Spacer(Modifier.height(14.dp))
                             Button(
-                                onClick = { showCreateAccountDialog = true },
+                                onClick = onNavigateToMap,
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
+                                Icon(Icons.Default.LocationOn, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Mở tài khoản ngay")
+                                Text("Tìm chi nhánh gần nhất")
                             }
                         }
                     }

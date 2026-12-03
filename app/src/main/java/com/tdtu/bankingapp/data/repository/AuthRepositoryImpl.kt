@@ -1,22 +1,23 @@
 package com.tdtu.bankingapp.data.repository
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.storage.FirebaseStorage
-import com.tdtu.bankingapp.data.model.Account
-import com.tdtu.bankingapp.data.model.AccountType
 import com.tdtu.bankingapp.data.model.User
 import com.tdtu.bankingapp.data.model.UserRole
-import java.util.UUID
 import com.tdtu.bankingapp.domain.repository.AuthRepository
 import com.tdtu.bankingapp.util.BankingNotificationHelper
 import com.tdtu.bankingapp.util.FaceVectorHelper
 import com.tdtu.bankingapp.util.Result
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -27,6 +28,7 @@ import javax.inject.Singleton
 
 @Singleton
 class AuthRepositoryImpl @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val auth: FirebaseAuth,
     private val firestore: FirebaseFirestore,
     private val storage: FirebaseStorage
@@ -42,13 +44,29 @@ class AuthRepositoryImpl @Inject constructor(
     override suspend fun login(email: String, password: String): Result<User> {
         return try {
             val authResult = auth.signInWithEmailAndPassword(email, password).await()
-            val uid = authResult.user?.uid ?: return Result.Error(Exception("Auth failed"))
+            val uid = authResult.user?.uid ?: return Result.Error(Exception("Đăng nhập thất bại"))
             val userRes = getUserById(uid)
             if (userRes is Result.Error) {
                 // Do not leave a FirebaseAuth session active if the Firestore profile is missing
                 auth.signOut()
+                return userRes
             }
-            userRes
+            val loadedUser = (userRes as Result.Success).data
+            if (!loadedUser.isActive) {
+                auth.signOut()
+                return Result.Error(Exception("Tài khoản đã bị khóa. Vui lòng liên hệ nhân viên ngân hàng."))
+            }
+            BankingNotificationHelper.bindUserSession(appContext, uid)
+            Result.Success(loadedUser)
+        } catch (e: FirebaseAuthException) {
+            val msg = when (e.errorCode) {
+                "ERROR_USER_DISABLED" -> "Tài khoản này đã bị khóa trên hệ thống. Vui lòng liên hệ nhân viên ngân hàng."
+                "ERROR_USER_NOT_FOUND" -> "Tài khoản không tồn tại."
+                "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" -> "Email hoặc mật khẩu không chính xác."
+                "ERROR_INVALID_EMAIL" -> "Định dạng email không hợp lệ."
+                else -> e.message ?: "Đăng nhập thất bại"
+            }
+            Result.Error(Exception(msg, e))
         } catch (e: Exception) {
             Result.Error(e)
         }
@@ -59,25 +77,22 @@ class AuthRepositoryImpl @Inject constructor(
         return try {
             val authResult = auth.createUserWithEmailAndPassword(email, password).await()
             createdAuthUser = authResult.user
-            val uid = createdAuthUser?.uid ?: return Result.Error(Exception("Registration failed"))
-            val newUser = User(user).apply { this.uid = uid }
+            val uid = createdAuthUser?.uid ?: return Result.Error(Exception("Đăng ký thất bại"))
+            val newUser = User(user).apply {
+                this.uid = uid
+                this.isActive = true
+            }
             usersCollection.document(uid).set(newUser).await()
 
-            // Auto-provision 1 default Checking account for every newly registered Customer
-            if (newUser.toRole() == UserRole.CUSTOMER) {
-                val accId = UUID.randomUUID().toString()
-                val accNum = "0968${(100000000..999999999).random()}"
-                val defaultAccount = Account().apply {
-                    accountId = accId
-                    userId = uid
-                    accountNumber = accNum
-                    type = AccountType.CHECKING.name
-                    balance = 5_000_000.0
-                }
-                firestore.collection("accounts").document(accId).set(defaultAccount).await()
-            }
-
+            BankingNotificationHelper.bindUserSession(appContext, uid)
             Result.Success(newUser)
+        } catch (e: FirebaseAuthUserCollisionException) {
+            Result.Error(
+                Exception(
+                    "Email này đã tồn tại trên hệ thống (hoặc tài khoản cũ đang bị khóa trong Firebase Auth — cần xóa hẳn user đó trong Authentication nếu muốn dùng lại email này).",
+                    e
+                )
+            )
         } catch (e: Exception) {
             // Rollback FirebaseAuth user if Firestore write fails so user is not left signed in
             try {
@@ -90,7 +105,7 @@ class AuthRepositoryImpl @Inject constructor(
     }
 
     override suspend fun logout() {
-        BankingNotificationHelper.clearHistory()
+        BankingNotificationHelper.onUserLogout()
         auth.signOut()
     }
 

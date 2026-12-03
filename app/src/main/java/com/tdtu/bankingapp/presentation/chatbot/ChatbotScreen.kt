@@ -86,7 +86,12 @@ fun ChatbotScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 15.sp
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable(enabled = !apiStatus.isChecking) {
+                                    viewModel.retryApiConnection()
+                                }
+                            ) {
                                 Box(
                                     Modifier
                                         .size(7.dp)

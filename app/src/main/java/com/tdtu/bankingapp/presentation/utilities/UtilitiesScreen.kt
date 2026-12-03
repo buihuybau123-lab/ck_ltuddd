@@ -429,7 +429,7 @@ private fun InteractiveUtilitySheet(
             } else {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Text(
-                        "Bạn chưa có tài khoản nào. Hãy quay về Trang chủ và mở tài khoản trước!",
+                        "Bạn chưa có tài khoản ngân hàng. Vui lòng liên hệ Nhân viên ngân hàng tại chi nhánh để mở tài khoản trước khi thanh toán!",
                         Modifier.padding(12.dp), fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )

@@ -47,6 +47,7 @@ import com.tdtu.bankingapp.util.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 
 data class CreateAccountRequest(
     val customerId: String,
@@ -80,6 +81,7 @@ fun OfficerCustomerVerifyDialog(
     var secondsLeft by remember { mutableIntStateOf(0) }
     var deliveryNotice by remember { mutableStateOf<String?>(null) }
     var isSendingOtp by remember { mutableStateOf(false) }
+    val dialogSessionKey = remember(customer.uid, actionTitle) { "officer_${UUID.randomUUID()}" }
 
     var otpInput by remember { mutableStateOf("") }
     var otpVerified by remember { mutableStateOf(false) }
@@ -92,7 +94,7 @@ fun OfficerCustomerVerifyDialog(
     LaunchedEffect(otpExpiresAt) {
         if (otpExpiresAt <= 0L) return@LaunchedEffect
         while (true) {
-            val rem = ((otpExpiresAt - System.currentTimeMillis()) / 1000L).toInt()
+            val rem = ((otpExpiresAt - System.currentTimeMillis() + 999L) / 1000L).toInt()
             if (rem <= 0) {
                 secondsLeft = 0
                 break
@@ -158,22 +160,38 @@ fun OfficerCustomerVerifyDialog(
 
                         if (!otpVerified) {
                             OutlinedButton(
-                                enabled = !isSendingOtp,
+                                enabled = !isSendingOtp && secondsLeft == 0,
                                 onClick = {
+                                    val now = System.currentTimeMillis()
+                                    if (isSendingOtp || secondsLeft > 0 || now < otpExpiresAt) return@OutlinedButton
+                                    if (!OtpDeliveryService.tryAcquireSendSlot(dialogSessionKey, now, OtpDeliveryService.OTP_COOLDOWN_MS)) {
+                                        return@OutlinedButton
+                                    }
                                     isSendingOtp = true
                                     errorMsg = null
+                                    deliveryNotice = null
                                     val code = generateOtp()
                                     activeOtp = code
-                                    otpExpiresAt = System.currentTimeMillis() + 60_000L
+                                    otpExpiresAt = now + OtpDeliveryService.OTP_COOLDOWN_MS
+                                    secondsLeft = 60
                                     scope.launch {
-                                        val notice = OtpDeliveryHelper.deliverOtp(
+                                        val res = OtpDeliveryHelper.deliverOtp(
                                             context = context,
                                             email = customer.email,
                                             otpCode = code,
-                                            amountText = "$actionTitle ($actionDetail)"
+                                            amountText = "$actionTitle ($actionDetail)",
+                                            allowDeviceNotification = false
                                         )
-                                        deliveryNotice = notice
                                         isSendingOtp = false
+                                        if (res.isDelivered) {
+                                            deliveryNotice = res.notice
+                                        } else {
+                                            OtpDeliveryService.releaseSendSlot(dialogSessionKey)
+                                            activeOtp = ""
+                                            otpExpiresAt = 0L
+                                            secondsLeft = 0
+                                            errorMsg = res.notice
+                                        }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth()
@@ -183,8 +201,12 @@ fun OfficerCustomerVerifyDialog(
                                     Spacer(Modifier.width(6.dp))
                                 }
                                 Text(
-                                    if (activeOtp.isEmpty()) "Gửi mã OTP tới khách hàng"
-                                    else "Gửi lại OTP ${if (secondsLeft > 0) "(${secondsLeft}s)" else ""}",
+                                    when {
+                                        isSendingOtp -> "Đang gửi OTP tới Email KH..."
+                                        secondsLeft > 0 -> "Đã gửi OTP tới Email KH (${secondsLeft}s)"
+                                        activeOtp.isEmpty() -> "Gửi mã OTP tới Email khách hàng"
+                                        else -> "Gửi lại mã OTP tới Email KH"
+                                    },
                                     fontSize = 12.sp
                                 )
                             }

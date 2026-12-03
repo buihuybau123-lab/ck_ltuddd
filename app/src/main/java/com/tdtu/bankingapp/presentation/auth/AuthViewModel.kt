@@ -8,6 +8,7 @@ import com.tdtu.bankingapp.data.model.UserRole
 import com.tdtu.bankingapp.domain.repository.AuthRepository
 import com.tdtu.bankingapp.util.BankingNotificationHelper
 import com.tdtu.bankingapp.util.Result
+import com.tdtu.bankingapp.util.SessionSecurityManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.*
@@ -24,25 +25,36 @@ data class AuthUiState(
 @HiltViewModel
 class AuthViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val sessionSecurityManager: SessionSecurityManager
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+
+    val sessionNotice: StateFlow<String?> = sessionSecurityManager.signOutNotice
 
     val currentUser = authRepository.getCurrentUserFlow()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     fun login(email: String, password: String) {
         val cleanEmail = email.trim()
+        sessionSecurityManager.clearSignOutNotice()
         viewModelScope.launch {
             _uiState.value = AuthUiState(isLoading = true)
             when (val result = authRepository.login(cleanEmail, password)) {
-                is Result.Success -> _uiState.value = AuthUiState(isSuccess = true, user = result.data)
+                is Result.Success -> {
+                    sessionSecurityManager.markSessionUnlocked()
+                    _uiState.value = AuthUiState(isSuccess = true, user = result.data)
+                }
                 is Result.Error -> _uiState.value = AuthUiState(error = result.message)
                 else -> {}
             }
         }
+    }
+
+    fun clearSessionNotice() {
+        sessionSecurityManager.clearSignOutNotice()
     }
 
     fun register(

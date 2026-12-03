@@ -527,6 +527,11 @@ fun ProfileScreen(
                             Text("Đổi mật khẩu", fontSize = 12.sp)
                         }
                     }
+                    Text(
+                        "Bảo mật phiên: tự khóa mở lại sau 2 phút rời ứng dụng và tự đăng xuất sau 10 phút không hoạt động.",
+                        fontSize = 11.sp,
+                        color = BankTextMuted
+                    )
                 }
             }
 

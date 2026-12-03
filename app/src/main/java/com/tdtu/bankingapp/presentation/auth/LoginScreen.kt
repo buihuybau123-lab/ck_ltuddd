@@ -31,6 +31,7 @@ fun LoginScreen(
     viewModel: AuthViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val sessionNotice by viewModel.sessionNotice.collectAsState()
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -119,11 +120,49 @@ fun LoginScreen(
                         fontSize = 13.sp,
                         color = BankTextMuted
                     )
+                    sessionNotice?.let { notice ->
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = Color(0xFFFEF3C7),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Default.TimerOff,
+                                    null,
+                                    tint = Color(0xFFB45309),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    notice,
+                                    color = Color(0xFF92400E),
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { viewModel.clearSessionNotice() },
+                                    modifier = Modifier.size(22.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        "Đóng",
+                                        tint = Color(0xFF92400E),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(22.dp))
 
                     OutlinedTextField(
                         value = email,
-                        onValueChange = { email = it; viewModel.clearError() },
+                        onValueChange = { email = it; viewModel.clearError(); viewModel.clearSessionNotice() },
                         label = { Text("Email") },
                         leadingIcon = { Icon(Icons.Default.Email, null, tint = BankBlue) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),

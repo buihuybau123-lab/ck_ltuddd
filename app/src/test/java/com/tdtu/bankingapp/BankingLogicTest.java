@@ -16,6 +16,8 @@ import com.tdtu.bankingapp.util.PasswordStrengthHelper;
 import com.tdtu.bankingapp.util.PendingAction;
 import com.tdtu.bankingapp.util.PendingTransactionHolder;
 import com.tdtu.bankingapp.util.SecurityCryptoHelper;
+import com.tdtu.bankingapp.util.SessionTimeoutHelper;
+import com.tdtu.bankingapp.util.SessionTimeoutHelper.TimeoutAction;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.ExpenseCategory;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.OfficerBankStats;
@@ -610,6 +612,103 @@ public class BankingLogicTest {
             assertTrue(OtpDeliveryService.tryAcquireSendSlot(session1, t0 + 60_000, OtpDeliveryService.OTP_COOLDOWN_MS));
         } finally {
             OtpDeliveryService.clearSendSlotsForTest();
+        }
+    }
+
+    @Test
+    public void validateAccountClosureBlocksMortgageWithDebtAndAllowsCheckingSaving() {
+        assertNotNull(TransactionAnalyticsHelper.validateAccountClosure(null));
+
+        Account checking = new Account();
+        checking.setType(AccountType.CHECKING.name());
+        checking.setBalance(2_500_000.0);
+        assertNull(TransactionAnalyticsHelper.validateAccountClosure(checking));
+
+        Account saving = new Account();
+        saving.setType(AccountType.SAVING.name());
+        saving.setBalance(0.0);
+        assertNull(TransactionAnalyticsHelper.validateAccountClosure(saving));
+
+        Account alreadyClosed = new Account();
+        alreadyClosed.setType(AccountType.CHECKING.name());
+        alreadyClosed.setActive(false);
+        assertNotNull(TransactionAnalyticsHelper.validateAccountClosure(alreadyClosed));
+
+        Account activeMortgage = new Account();
+        activeMortgage.setType(AccountType.MORTGAGE.name());
+        activeMortgage.setLoanAmount(250_000_000.0);
+        activeMortgage.setRemainingMonths(36);
+        assertNotNull(TransactionAnalyticsHelper.validateAccountClosure(activeMortgage));
+
+        Account settledMortgage = new Account();
+        settledMortgage.setType(AccountType.MORTGAGE.name());
+        settledMortgage.setLoanAmount(0.0);
+        settledMortgage.setRemainingMonths(0);
+        assertNull(TransactionAnalyticsHelper.validateAccountClosure(settledMortgage));
+    }
+
+    @Test
+    public void sessionTimeoutEnforcesBackgroundLockAt2MinutesAndSignOutAt10Minutes() {
+        assertFalse(SessionTimeoutHelper.isAuthenticatedRoute(null));
+        assertFalse(SessionTimeoutHelper.isAuthenticatedRoute("session_check?locked=true"));
+        assertFalse(SessionTimeoutHelper.isAuthenticatedRoute("login"));
+        assertFalse(SessionTimeoutHelper.isAuthenticatedRoute("register"));
+        assertTrue(SessionTimeoutHelper.isAuthenticatedRoute("home"));
+        assertTrue(SessionTimeoutHelper.isAuthenticatedRoute("officer"));
+        assertTrue(SessionTimeoutHelper.isAuthenticatedRoute("otp/5000000/abc"));
+
+        // Foreground idle progression: normal -> 30s warning -> 10m sign out
+        assertEquals(TimeoutAction.NONE,
+                SessionTimeoutHelper.evaluateForegroundTimeout(5 * 60_000L, true));
+        assertEquals(TimeoutAction.SHOW_WARNING,
+                SessionTimeoutHelper.evaluateForegroundTimeout(9 * 60_000L + 35_000L, true));
+        assertEquals(25L,
+                SessionTimeoutHelper.remainingSecondsBeforeSignOut(9 * 60_000L + 35_000L));
+        assertEquals(TimeoutAction.SIGN_OUT,
+                SessionTimeoutHelper.evaluateForegroundTimeout(10 * 60_000L, true));
+        assertEquals(TimeoutAction.NONE,
+                SessionTimeoutHelper.evaluateForegroundTimeout(15 * 60_000L, false));
+
+        // Resume from background: < 2m none, 2m..10m lock to SessionCheck, >= 10m full sign out
+        assertEquals(TimeoutAction.NONE,
+                SessionTimeoutHelper.evaluateResumeTimeout(45_000L, 45_000L));
+        assertEquals(TimeoutAction.LOCK_TO_SESSION_CHECK,
+                SessionTimeoutHelper.evaluateResumeTimeout(2 * 60_000L, 3 * 60_000L));
+        assertEquals(TimeoutAction.SIGN_OUT,
+                SessionTimeoutHelper.evaluateResumeTimeout(2 * 60_000L, 10 * 60_000L));
+        assertEquals(TimeoutAction.SIGN_OUT,
+                SessionTimeoutHelper.evaluateResumeTimeout(10 * 60_000L, 10 * 60_000L));
+
+        // Cold-start persisted wall clock timestamp store
+        final java.util.Map<String, Long> fakeTimestamps = new java.util.HashMap<>();
+        SessionTimeoutHelper.setTimestampStoreForTest(new SessionTimeoutHelper.TimestampStore() {
+            @Override
+            public long load(String uid) {
+                Long v = fakeTimestamps.get(uid);
+                return v != null ? v : 0L;
+            }
+
+            @Override
+            public void save(String uid, long epochMs) {
+                fakeTimestamps.put(uid, epochMs);
+            }
+
+            @Override
+            public void remove(String uid) {
+                fakeTimestamps.remove(uid);
+            }
+        });
+        try {
+            long t0 = 1_700_000_000_000L;
+            SessionTimeoutHelper.recordActiveWallTime(null, "uid-1", t0);
+            assertFalse(SessionTimeoutHelper.isOfflineSessionExpired(
+                    SessionTimeoutHelper.getLastActiveWallTime(null, "uid-1"), t0 + 9 * 60_000L));
+            assertTrue(SessionTimeoutHelper.isOfflineSessionExpired(
+                    SessionTimeoutHelper.getLastActiveWallTime(null, "uid-1"), t0 + 10 * 60_000L));
+            SessionTimeoutHelper.clearActiveWallTime(null, "uid-1");
+            assertEquals(0L, SessionTimeoutHelper.getLastActiveWallTime(null, "uid-1"));
+        } finally {
+            SessionTimeoutHelper.setTimestampStoreForTest(null);
         }
     }
 }

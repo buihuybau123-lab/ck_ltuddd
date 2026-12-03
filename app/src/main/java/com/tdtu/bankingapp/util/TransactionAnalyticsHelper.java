@@ -516,6 +516,25 @@ public final class TransactionAnalyticsHelper {
         return null;
     }
 
+    /**
+     * Validates whether a bank officer may soft-close an account at the counter.
+     * Closed accounts cannot be closed twice, and mortgage loans with remaining debt/terms cannot be closed.
+     */
+    @Nullable
+    public static String validateAccountClosure(@Nullable Account account) {
+        if (account == null) {
+            return "Không tìm thấy thông tin tài khoản";
+        }
+        if (!account.isActive()) {
+            return "Tài khoản này đã được đóng trước đó";
+        }
+        if (account.toAccountType() == AccountType.MORTGAGE
+                && (account.getLoanAmount() > 0.0 || account.getRemainingMonths() > 0)) {
+            return "Không thể đóng tài khoản vay thế chấp khi còn dư nợ hoặc kỳ hạn trả góp chưa tất toán.";
+        }
+        return null;
+    }
+
     @Nullable
     public static String validateCustomerProfile(
             @NonNull String fullName,

@@ -832,16 +832,37 @@ fun CloseAccountConfirmDialog(
     onDismiss: () -> Unit,
     onConfirmClose: () -> Unit
 ) {
+    val blockReason = TransactionAnalyticsHelper.validateAccountClosure(account)
     val hasBalance = account.balance > 0.0
+    if (blockReason != null) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Không thể đóng tài khoản", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    if (account.toAccountType() == AccountType.MORTGAGE) {
+                        "Tài khoản vay ${account.accountNumber} ($ownerName) hiện còn dư nợ ${account.loanAmount.toVnd()} (${account.remainingMonths} kỳ).\n\n$blockReason"
+                    } else {
+                        "Tài khoản ${account.accountNumber} ($ownerName): $blockReason"
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text("Đóng") }
+            }
+        )
+        return
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Đóng tài khoản tại quầy?", fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 if (hasBalance) {
-                    "Tài khoản ${account.accountNumber} ($ownerName) đang còn số dư ${account.balance.toVnd()}.\n\nHệ thống yêu cầu khách hàng xác thực OTP + Khuôn mặt và sẽ lập giao dịch rút tất toán toàn bộ số dư về 0 ₫ trước khi đóng tài khoản."
+                    "Tài khoản ${account.accountNumber} ($ownerName) đang còn số dư ${account.balance.toVnd()}.\n\nHệ thống yêu cầu khách hàng xác thực OTP + Khuôn mặt, lập giao dịch rút tất toán toàn bộ số dư về 0 ₫ và chuyển tài khoản sang trạng thái ĐÃ ĐÓNG (vẫn lưu toàn bộ lịch sử giao dịch)."
                 } else {
-                    "Xác nhận đóng tài khoản ${account.accountNumber} của $ownerName (số dư 0 ₫) sau khi khách hàng xác thực OTP + Khuôn mặt?"
+                    "Xác nhận chuyển tài khoản ${account.accountNumber} của $ownerName (số dư 0 ₫) sang trạng thái ĐÃ ĐÓNG (vẫn lưu toàn bộ lịch sử giao dịch) sau khi khách hàng xác thực OTP + Khuôn mặt?"
                 }
             )
         },

@@ -153,10 +153,6 @@ class AccountViewModel @Inject constructor(
         return true
     }
 
-    fun queueDeleteAccount(accountId: String, accountNumber: String) {
-        pendingHolder.set(PendingAction.DeleteAccount(accountId, accountNumber))
-    }
-
     fun clearMessages() {
         _uiState.value = _uiState.value.copy(error = null, successMessage = null)
     }

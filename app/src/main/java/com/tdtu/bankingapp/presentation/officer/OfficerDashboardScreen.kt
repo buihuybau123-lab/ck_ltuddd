@@ -312,35 +312,28 @@ class OfficerViewModel @Inject constructor(
     }
 
     fun closeAccount(account: Account) {
+        val closureErr = TransactionAnalyticsHelper.validateAccountClosure(account)
+        if (closureErr != null) {
+            _uiState.value = _uiState.value.copy(error = closureErr)
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-            if (account.balance > 0.0) {
-                val settleRes = accountRepository.withdraw(
-                    accountId = account.accountId,
-                    amount = account.balance,
-                    otp = "OFFICER_CUSTOMER_2FA",
-                    description = "Tất toán số dư & đóng tài khoản tại quầy"
-                )
-                if (settleRes is Result.Error) {
-                    _uiState.value = _uiState.value.copy(isLoading = false, error = settleRes.message)
-                    return@launch
-                }
-            }
-            when (val delRes = accountRepository.deleteAccount(account.accountId)) {
+            when (val closeRes = accountRepository.closeAccount(account.accountId, "OFFICER_CUSTOMER_2FA")) {
                 is Result.Success -> {
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,
-                        successMessage = "Đã tất toán và đóng tài khoản ${account.accountNumber}"
+                        successMessage = "Đã tất toán và đóng tài khoản ${account.accountNumber} (giữ lịch sử giao dịch)"
                     )
                     BankingNotificationHelper.notifyOperationSuccess(
                         appContext,
                         "Đóng tài khoản tại quầy thành công",
-                        "Đã tất toán ${account.balance.toVnd()} và đóng TK ${account.accountNumber}."
+                        "Đã tất toán ${account.balance.toVnd()} và chuyển TK ${account.accountNumber} sang trạng thái đã đóng."
                     )
                     loadOfficerData()
                 }
                 is Result.Error -> _uiState.value = _uiState.value.copy(
-                    isLoading = false, error = delRes.message
+                    isLoading = false, error = closeRes.message
                 )
                 else -> {}
             }
@@ -743,11 +736,17 @@ fun OfficerDashboardScreen(
                                                 }
                                             }
                                             Spacer(Modifier.weight(1f))
+                                            val canCloseAccount = TransactionAnalyticsHelper.validateAccountClosure(acc) == null
                                             IconButton(
                                                 onClick = { closingAccount = acc },
                                                 modifier = Modifier.size(34.dp)
                                             ) {
-                                                Icon(Icons.Default.DeleteOutline, "Đóng TK", tint = BankRed, modifier = Modifier.size(18.dp))
+                                                Icon(
+                                                    Icons.Default.HighlightOff,
+                                                    "Đóng TK",
+                                                    tint = if (canCloseAccount) BankRed else BankTextMuted,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
                                             }
                                         }
                                     }
@@ -897,15 +896,17 @@ fun OfficerDashboardScreen(
             onDismiss = { closingAccount = null },
             onConfirmClose = {
                 closingAccount = null
-                if (owner != null) {
-                    pendingVerify = PendingOfficerVerification(
-                        customer = owner,
-                        title = "Tất toán & Đóng TK ${acc.accountNumber}",
-                        detail = "Số dư tất toán: ${acc.balance.toVnd()}",
-                        onVerifiedExecute = { viewModel.closeAccount(acc) }
-                    )
-                } else {
-                    viewModel.closeAccount(acc)
+                if (TransactionAnalyticsHelper.validateAccountClosure(acc) == null) {
+                    if (owner != null) {
+                        pendingVerify = PendingOfficerVerification(
+                            customer = owner,
+                            title = "Tất toán & Đóng TK ${acc.accountNumber}",
+                            detail = "Số dư tất toán: ${acc.balance.toVnd()}",
+                            onVerifiedExecute = { viewModel.closeAccount(acc) }
+                        )
+                    } else {
+                        viewModel.closeAccount(acc)
+                    }
                 }
             }
         )

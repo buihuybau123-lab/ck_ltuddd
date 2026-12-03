@@ -12,6 +12,7 @@ import com.tdtu.bankingapp.data.model.TransactionStatus
 import com.tdtu.bankingapp.data.model.TransactionType
 import com.tdtu.bankingapp.domain.repository.AccountRepository
 import com.tdtu.bankingapp.util.Result
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -145,15 +146,48 @@ class AccountRepositoryImpl @Inject constructor(
         } catch (e: Exception) { Result.Error(e) }
     }
 
-    override suspend fun deleteAccount(accountId: String): Result<Unit> {
+    override suspend fun closeAccount(accountId: String, otp: String): Result<Unit> {
         return try {
-            val accSnap = accountsCol.document(accountId).get().await()
-            val accNumber = accSnap.getString("accountNumber")?.trim() ?: ""
-            accountsCol.document(accountId).delete().await()
-            if (accNumber.isNotEmpty()) {
+            var closedAccNumber = ""
+            firestore.runTransaction { tx ->
+                val accRef = accountsCol.document(accountId)
+                val snap = tx.get(accRef)
+                if (!snap.exists()) {
+                    throw Exception("Tài khoản không tồn tại")
+                }
+                val acc = snap.toObject(Account::class.java)?.apply {
+                    if (this.accountId.isBlank()) this.accountId = snap.id
+                    isActive = snap.getBoolean("active") != false
+                }
+                val closureError = TransactionAnalyticsHelper.validateAccountClosure(acc)
+                if (closureError != null) {
+                    throw Exception(closureError)
+                }
+
+                closedAccNumber = snap.getString("accountNumber")?.trim() ?: ""
+                val currentBalance = snap.getDouble("balance") ?: 0.0
+                if (currentBalance > 0.0) {
+                    val txId = UUID.randomUUID().toString()
+                    val record = Transaction().apply {
+                        this.txId = txId
+                        fromAccountId = accountId
+                        toAccountId = ""
+                        amount = currentBalance
+                        type = TransactionType.WITHDRAWAL.name
+                        status = TransactionStatus.SUCCESS.name
+                        description = "Tất toán số dư & đóng tài khoản tại quầy"
+                        this.otp = otp
+                        timestamp = Timestamp.now()
+                    }
+                    tx.set(transactionsCol.document(txId), record)
+                }
+                tx.update(accRef, mapOf("active" to false, "balance" to 0.0))
+            }.await()
+
+            if (closedAccNumber.isNotEmpty()) {
                 try {
                     val benSnap = beneficiariesCol
-                        .whereEqualTo("accountNumber", accNumber)
+                        .whereEqualTo("accountNumber", closedAccNumber)
                         .get()
                         .await()
                     benSnap.documents.forEach { doc ->

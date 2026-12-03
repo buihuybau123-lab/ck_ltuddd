@@ -12,8 +12,6 @@ import com.tdtu.bankingapp.data.model.User
 import com.tdtu.bankingapp.domain.repository.AccountRepository
 import com.tdtu.bankingapp.domain.repository.AuthRepository
 import com.tdtu.bankingapp.util.BankingNotificationHelper
-import com.tdtu.bankingapp.util.PendingAction
-import com.tdtu.bankingapp.util.PendingTransactionHolder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -25,8 +23,7 @@ import javax.inject.Inject
 class HomeViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val authRepository: AuthRepository,
-    private val accountRepository: AccountRepository,
-    private val pendingHolder: PendingTransactionHolder
+    private val accountRepository: AccountRepository
 ) : ViewModel() {
 
     private val _currentUser = MutableStateFlow<User?>(null)
@@ -169,10 +166,6 @@ class HomeViewModel @Inject constructor(
 
     fun setSelectedStatsAccountId(accountId: String) {
         _selectedStatsAccountId.value = accountId
-    }
-
-    fun queueDeleteAccount(account: Account) {
-        pendingHolder.set(PendingAction.DeleteAccount(account.accountId, account.accountNumber))
     }
 
     fun clearStatusMessage() { _statusMessage.value = null }

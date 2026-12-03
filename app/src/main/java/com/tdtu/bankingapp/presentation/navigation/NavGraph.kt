@@ -19,7 +19,9 @@ import com.tdtu.bankingapp.presentation.chatbot.ChatbotScreen
 import com.tdtu.bankingapp.presentation.officer.OfficerDashboardScreen
 
 sealed class Screen(val route: String) {
-    object SessionCheck : Screen("session_check")
+    object SessionCheck : Screen("session_check?locked={locked}") {
+        fun createLockedRoute() = "session_check?locked=true"
+    }
     object Login : Screen("login")
     object Register : Screen("register")
     object Ekyc : Screen("ekyc")
@@ -51,17 +53,22 @@ sealed class Screen(val route: String) {
 fun BankingNavGraph(navController: NavHostController) {
     NavHost(navController = navController, startDestination = Screen.SessionCheck.route) {
 
-        composable(Screen.SessionCheck.route) {
+        composable(
+            route = Screen.SessionCheck.route,
+            arguments = listOf(navArgument("locked") { type = NavType.BoolType; defaultValue = false })
+        ) { backStack ->
+            val lockedByTimeout = backStack.arguments?.getBoolean("locked") ?: false
             SessionCheckScreen(
+                lockedByTimeout = lockedByTimeout,
                 onGoToLogin = {
                     navController.navigate(Screen.Login.route) {
-                        popUpTo(Screen.SessionCheck.route) { inclusive = true }
+                        popUpTo(0) { inclusive = true }
                     }
                 },
                 onUnlocked = { isOfficer ->
                     val dest = if (isOfficer) Screen.OfficerDashboard.route else Screen.Home.route
                     navController.navigate(dest) {
-                        popUpTo(Screen.SessionCheck.route) { inclusive = true }
+                        popUpTo(0) { inclusive = true }
                     }
                 }
             )
@@ -126,7 +133,6 @@ fun BankingNavGraph(navController: NavHostController) {
                 onNavigateToMap = { navController.navigate(Screen.Map.route) },
                 onNavigateToChatbot = { navController.navigate(Screen.Chatbot.route) },
                 onNavigateToProfile = { navController.navigate(Screen.Profile.route) },
-                onNavigateToOtp = { amt, target -> navController.navigate(Screen.Otp.createRoute(amt, target)) },
                 onLogout = {
                     navController.navigate(Screen.Login.route) {
                         popUpTo(Screen.Home.route) { inclusive = true }

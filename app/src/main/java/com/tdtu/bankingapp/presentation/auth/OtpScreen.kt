@@ -246,7 +246,6 @@ class OtpViewModel @Inject constructor(
                     bill = action.bill,
                     otp = otpSignature
                 )
-                is PendingAction.DeleteAccount -> accountRepository.deleteAccount(action.accountId)
             }
             when (result) {
                 is Result.Success -> {
@@ -278,11 +277,6 @@ class OtpViewModel @Inject constructor(
                             appContext,
                             "Thanh toán ${action.bill.provider} thành công",
                             "Số tiền -${action.bill.amount.toVnd()} • Mã KH/ĐT: ${action.bill.accountCode}."
-                        )
-                        is PendingAction.DeleteAccount -> BankingNotificationHelper.notifyOperationSuccess(
-                            appContext,
-                            "Đóng tài khoản thành công",
-                            "Tài khoản ${action.accountNumber} đã được đóng khỏi hệ thống."
                         )
                     }
                     pendingHolder.clear()

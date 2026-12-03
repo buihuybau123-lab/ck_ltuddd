@@ -43,6 +43,7 @@ import com.tdtu.bankingapp.presentation.theme.BankRed
 import com.tdtu.bankingapp.util.BiometricHelper
 import com.tdtu.bankingapp.util.FaceVectorHelper
 import com.tdtu.bankingapp.util.Result
+import com.tdtu.bankingapp.util.SessionSecurityManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,7 +60,8 @@ sealed class SessionState {
 @HiltViewModel
 class SessionViewModel @Inject constructor(
     private val auth: FirebaseAuth,
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val sessionSecurityManager: SessionSecurityManager
 ) : ViewModel() {
 
     private val _state = MutableStateFlow<SessionState>(SessionState.Checking)
@@ -79,6 +81,11 @@ class SessionViewModel @Inject constructor(
         viewModelScope.launch {
             val uid = auth.currentUser?.uid
             if (uid == null) {
+                _state.value = SessionState.Unauthenticated
+                return@launch
+            }
+            if (sessionSecurityManager.checkOfflineSessionExpired(uid)) {
+                authRepository.logout()
                 _state.value = SessionState.Unauthenticated
                 return@launch
             }
@@ -127,10 +134,24 @@ class SessionViewModel @Inject constructor(
             _state.value = SessionState.Unauthenticated
         }
     }
+
+    fun markUnlocked() {
+        sessionSecurityManager.markSessionUnlocked()
+    }
+
+    fun checkExpiredAndLogoutIfNeeded(): Boolean {
+        val uid = auth.currentUser?.uid ?: return false
+        if (sessionSecurityManager.checkOfflineSessionExpired(uid)) {
+            signOutAndGoToLogin()
+            return true
+        }
+        return false
+    }
 }
 
 @Composable
 fun SessionCheckScreen(
+    lockedByTimeout: Boolean = false,
     onGoToLogin: () -> Unit,
     onUnlocked: (isOfficer: Boolean) -> Unit,
     viewModel: SessionViewModel = hiltViewModel()
@@ -146,14 +167,21 @@ fun SessionCheckScreen(
     var passwordInput by remember { mutableStateOf("") }
     var showPasswordPlain by remember { mutableStateOf(false) }
 
+    fun completeUnlock(isOfficer: Boolean) {
+        if (!viewModel.checkExpiredAndLogoutIfNeeded()) {
+            viewModel.markUnlocked()
+            onUnlocked(isOfficer)
+        }
+    }
+
     LaunchedEffect(state) {
         when (val s = state) {
             is SessionState.Unauthenticated -> onGoToLogin()
             is SessionState.RequireUnlock -> {
                 val hasDeepFace = s.user.isEkycVerified && FaceVectorHelper.hasDeepProfile(s.user.faceVector)
-                // If neither fingerprint nor Deep AI face biometric is enabled, proceed directly
-                if (!s.user.isFingerprintEnabled && !hasDeepFace) {
-                    onUnlocked(s.user.toRole() == UserRole.OFFICER)
+                // Skip prompt on cold start only if not locked by timeout and no biometrics are registered
+                if (!lockedByTimeout && !s.user.isFingerprintEnabled && !hasDeepFace) {
+                    completeUnlock(s.user.toRole() == UserRole.OFFICER)
                 }
             }
             else -> {}
@@ -167,7 +195,7 @@ fun SessionCheckScreen(
             expectedCustomerName = currentUser.fullName,
             onVerified = {
                 showFaceUnlock = false
-                onUnlocked(currentUser.toRole() == UserRole.OFFICER)
+                completeUnlock(currentUser.toRole() == UserRole.OFFICER)
             },
             onDismiss = { showFaceUnlock = false }
         )
@@ -215,7 +243,7 @@ fun SessionCheckScreen(
                     onClick = {
                         viewModel.unlockWithPassword(passwordInput) {
                             showPasswordDialog = false
-                            onUnlocked(currentUser.toRole() == UserRole.OFFICER)
+                            completeUnlock(currentUser.toRole() == UserRole.OFFICER)
                         }
                     }
                 ) {
@@ -287,6 +315,22 @@ fun SessionCheckScreen(
                         textAlign = TextAlign.Center
                     )
 
+                    if (lockedByTimeout) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            color = BankGold.copy(alpha = 0.2f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                "Phiên làm việc đã tạm khóa để bảo mật sau khi rời ứng dụng. Quá 10 phút không hoạt động sẽ tự đăng xuất.",
+                                color = BankGold,
+                                fontSize = 11.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+
                     errorMsg?.let {
                         Spacer(Modifier.height(12.dp))
                         Surface(
@@ -334,7 +378,7 @@ fun SessionCheckScreen(
                                     "Mở khóa bằng Vân tay",
                                     "Quét đúng vân tay đã đăng ký hoặc bấm Dùng mật khẩu",
                                     "Dùng mật khẩu",
-                                    { onUnlocked(s.user.toRole() == UserRole.OFFICER) },
+                                    { completeUnlock(s.user.toRole() == UserRole.OFFICER) },
                                     { err ->
                                         if (err.contains("mật khẩu", ignoreCase = true) ||
                                             err.contains("hủy", ignoreCase = true) ||
@@ -386,7 +430,7 @@ fun SessionCheckScreen(
                                     activity,
                                     "Mở khóa TDTU Banking",
                                     "Xác thực thiết bị để tiếp tục",
-                                    { onUnlocked(s.user.toRole() == UserRole.OFFICER) },
+                                    { completeUnlock(s.user.toRole() == UserRole.OFFICER) },
                                     { err -> errorMsg = err }
                                 )
                             },

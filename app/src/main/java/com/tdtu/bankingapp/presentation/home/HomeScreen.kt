@@ -47,7 +47,6 @@ fun HomeScreen(
     onNavigateToMap: () -> Unit,
     onNavigateToChatbot: () -> Unit,
     onNavigateToProfile: () -> Unit,
-    onNavigateToOtp: (Double, String) -> Unit,
     onLogout: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel()
 ) {
@@ -72,30 +71,6 @@ fun HomeScreen(
     var showLogoutDialog by remember { mutableStateOf(false) }
     var hideBalance by remember { mutableStateOf(false) }
     var showQrDialog by remember { mutableStateOf(false) }
-    var accountToDelete by remember { mutableStateOf<Account?>(null) }
-
-    accountToDelete?.let { acc ->
-        AlertDialog(
-            onDismissRequest = { accountToDelete = null },
-            title = { Text("Đóng & Xóa tài khoản?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text("Thao tác xóa tài khoản ${acc.accountNumber} (số dư ${acc.balance.toVnd()}) bắt buộc phải xác thực 2FA. Bạn có muốn tiếp tục?")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.queueDeleteAccount(acc)
-                        accountToDelete = null
-                        onNavigateToOtp(acc.balance, "Xóa TK ${acc.accountNumber}")
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = BankRed)
-                ) { Text("Tiếp tục xác thực 2FA") }
-            },
-            dismissButton = {
-                TextButton(onClick = { accountToDelete = null }) { Text("Hủy") }
-            }
-        )
-    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -463,7 +438,6 @@ fun HomeScreen(
                             clipboard.setText(AnnotatedString(num))
                             scope.launch { snackbarHostState.showSnackbar("Đã sao chép số tài khoản $num") }
                         },
-                        onDeleteClick = { accountToDelete = account },
                         onClick = { onNavigateToAccount(account.accountId) }
                     )
                 }
@@ -534,7 +508,6 @@ fun HomeScreen(
                                     clipboard.setText(AnnotatedString(num))
                                     scope.launch { snackbarHostState.showSnackbar("Đã sao chép số tài khoản $num") }
                                 },
-                                onDeleteClick = { accountToDelete = account },
                                 onClick = { onNavigateToAccount(account.accountId) }
                             )
                         }
@@ -639,7 +612,6 @@ private fun AccountCard(
     account: Account,
     hideBalance: Boolean,
     onCopyNumber: (String) -> Unit,
-    onDeleteClick: () -> Unit,
     onClick: () -> Unit
 ) {
     val (gradient, icon) = when (account.toAccountType()) {
@@ -691,21 +663,7 @@ private fun AccountCard(
                         Spacer(Modifier.width(10.dp))
                         Text(typeName, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(0.9f))
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(icon, null, tint = Color.White.copy(0.7f))
-                        Spacer(Modifier.width(8.dp))
-                        IconButton(
-                            onClick = onDeleteClick,
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.DeleteOutline,
-                                contentDescription = "Xóa tài khoản",
-                                tint = Color.White.copy(0.8f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+                    Icon(icon, null, tint = Color.White.copy(0.7f))
                 }
 
                 Spacer(Modifier.height(14.dp))

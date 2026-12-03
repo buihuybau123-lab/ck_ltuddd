@@ -10,7 +10,6 @@ sealed class PendingAction {
     data class Deposit(val accountId: String, val amount: Double, val method: String = "VNPay") : PendingAction()
     data class Withdraw(val accountId: String, val amount: Double) : PendingAction()
     data class BillPayment(val accountId: String, val bill: Bill) : PendingAction()
-    data class DeleteAccount(val accountId: String, val accountNumber: String) : PendingAction()
 }
 
 @Singleton

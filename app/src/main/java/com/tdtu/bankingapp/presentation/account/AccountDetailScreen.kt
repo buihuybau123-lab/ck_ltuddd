@@ -41,30 +41,9 @@ fun AccountDetailScreen(
     val uiState by viewModel.uiState.collectAsState()
     var showDepositDialog by remember { mutableStateOf(false) }
     var showWithdrawDialog by remember { mutableStateOf(false) }
-    var showDeleteDialog by remember { mutableStateOf(false) }
     var isBiWeeklyMortgage by remember { mutableStateOf(false) }
 
     LaunchedEffect(accountId) { viewModel.loadAccount(accountId) }
-
-    if (showDeleteDialog) {
-        val acc = uiState.account
-        AlertDialog(
-            onDismissRequest = { showDeleteDialog = false },
-            title = { Text("Đóng & Xóa tài khoản?") },
-            text = { Text("Xóa tài khoản ${acc?.accountNumber ?: ""} yêu cầu xác thực 2FA. Bạn muốn tiếp tục?") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showDeleteDialog = false
-                        viewModel.queueDeleteAccount(accountId, acc?.accountNumber ?: "")
-                        onNavigateToOtp(acc?.balance ?: 0.0, "Xóa TK ${acc?.accountNumber ?: accountId}")
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = BankRed)
-                ) { Text("Tiếp tục xác thực 2FA") }
-            },
-            dismissButton = { TextButton(onClick = { showDeleteDialog = false }) { Text("Hủy") } }
-        )
-    }
 
     Scaffold(
         topBar = {
@@ -72,11 +51,6 @@ fun AccountDetailScreen(
                 title = { Text("Chi tiết tài khoản") },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, null) }
-                },
-                actions = {
-                    IconButton(onClick = { showDeleteDialog = true }) {
-                        Icon(Icons.Default.DeleteOutline, "Xóa tài khoản", tint = Color.White)
-                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = BankBlue,
                     titleContentColor = Color.White, navigationIconContentColor = Color.White)

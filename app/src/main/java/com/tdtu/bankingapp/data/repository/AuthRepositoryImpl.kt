@@ -17,6 +17,7 @@ import com.tdtu.bankingapp.domain.repository.AuthRepository
 import com.tdtu.bankingapp.util.BankingNotificationHelper
 import com.tdtu.bankingapp.util.FaceVectorHelper
 import com.tdtu.bankingapp.util.Result
+import com.tdtu.bankingapp.util.SessionTimeoutHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -57,6 +58,7 @@ class AuthRepositoryImpl @Inject constructor(
                 return Result.Error(Exception("Tài khoản đã bị khóa. Vui lòng liên hệ nhân viên ngân hàng."))
             }
             BankingNotificationHelper.bindUserSession(appContext, uid)
+            SessionTimeoutHelper.recordActiveWallTime(appContext, uid, System.currentTimeMillis())
             Result.Success(loadedUser)
         } catch (e: FirebaseAuthException) {
             val msg = when (e.errorCode) {
@@ -85,6 +87,7 @@ class AuthRepositoryImpl @Inject constructor(
             usersCollection.document(uid).set(newUser).await()
 
             BankingNotificationHelper.bindUserSession(appContext, uid)
+            SessionTimeoutHelper.recordActiveWallTime(appContext, uid, System.currentTimeMillis())
             Result.Success(newUser)
         } catch (e: FirebaseAuthUserCollisionException) {
             Result.Error(
@@ -105,6 +108,8 @@ class AuthRepositoryImpl @Inject constructor(
     }
 
     override suspend fun logout() {
+        val uid = auth.currentUser?.uid
+        SessionTimeoutHelper.clearActiveWallTime(appContext, uid)
         BankingNotificationHelper.onUserLogout()
         auth.signOut()
     }

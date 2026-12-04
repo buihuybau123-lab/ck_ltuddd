@@ -15,6 +15,7 @@ public class Account {
     private int savingTermMonths = 0;
     private Timestamp savingStartDate = null;
     private Timestamp savingMaturityDate = null;
+    private Timestamp lastInterestCreditedAt = null;
 
     private double loanAmount = 0.0;
     private double monthlyPayment = 0.0;
@@ -37,6 +38,7 @@ public class Account {
         this.savingTermMonths = other.savingTermMonths;
         this.savingStartDate = other.savingStartDate;
         this.savingMaturityDate = other.savingMaturityDate;
+        this.lastInterestCreditedAt = other.lastInterestCreditedAt;
         this.loanAmount = other.loanAmount;
         this.monthlyPayment = other.monthlyPayment;
         this.remainingMonths = other.remainingMonths;
@@ -98,6 +100,11 @@ public class Account {
 
     public Timestamp getSavingMaturityDate() { return savingMaturityDate; }
     public void setSavingMaturityDate(Timestamp savingMaturityDate) { this.savingMaturityDate = savingMaturityDate; }
+
+    public Timestamp getLastInterestCreditedAt() { return lastInterestCreditedAt; }
+    public void setLastInterestCreditedAt(Timestamp lastInterestCreditedAt) {
+        this.lastInterestCreditedAt = lastInterestCreditedAt;
+    }
 
     public double getLoanAmount() { return loanAmount; }
     public void setLoanAmount(double loanAmount) { this.loanAmount = loanAmount; }

@@ -1,14 +1,8 @@
 package com.tdtu.bankingapp.presentation.auth
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
 import dagger.hilt.android.qualifiers.ApplicationContext
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,14 +16,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -62,7 +54,12 @@ data class OtpUiState(
     val deliveryNotice: String? = null,
     val sentOtpExpiresAt: Long = 0L,
     val isCompleted: Boolean = false,
-    val isHighValueVerified: Boolean = false
+    val isHighValueVerified: Boolean = false,
+    val wrongAttempts: Int = 0,
+    val isSmartOtpLocked: Boolean = false,
+    val isSmartOtpDeviceBound: Boolean = false,
+    val unlockedPinForToken: String? = null,
+    val smartOtpToken: SecurityCryptoHelper.SmartOtpToken? = null
 )
 
 @HiltViewModel
@@ -95,10 +92,23 @@ class OtpViewModel @Inject constructor(
         BankingNotificationHelper.bindUserSession(appContext, uid)
         viewModelScope.launch {
             when (val res = authRepository.getUserById(uid)) {
-                is Result.Success -> _uiState.value = _uiState.value.copy(
-                    user = res.data,
-                    isLoadingUser = false
-                )
+                is Result.Success -> {
+                    val user = res.data
+                    val locked = user.isSmartOtpLocked ||
+                        user.smartOtpFailedAttempts >= SecurityCryptoHelper.MAX_PIN_ATTEMPTS
+                    val boundHere = SecurityCryptoHelper.isSmartOtpBoundToThisDevice(
+                        appContext,
+                        user.uid,
+                        user.smartOtpDeviceId
+                    )
+                    _uiState.value = _uiState.value.copy(
+                        user = user,
+                        isLoadingUser = false,
+                        isSmartOtpLocked = locked,
+                        isSmartOtpDeviceBound = boundHere,
+                        wrongAttempts = user.smartOtpFailedAttempts
+                    )
+                }
                 is Result.Error -> _uiState.value = _uiState.value.copy(
                     isLoadingUser = false,
                     error = res.message
@@ -108,29 +118,94 @@ class OtpViewModel @Inject constructor(
         }
     }
 
-    fun setupSmartOtpPin(pin: String) {
-        val u = _uiState.value.user ?: return
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
-            val hash = SecurityCryptoHelper.hashTransactionPin(u.uid, pin)
-            when (val res = authRepository.saveSecuritySetup(u.uid, hash)) {
-                is Result.Success -> {
-                    BankingNotificationHelper.notifyOperationSuccess(
-                        appContext,
-                        "Kích hoạt SmartOTP thành công",
-                        "Đã thiết lập mã PIN SmartOTP 6 số để ký xác thực giao dịch 2FA."
-                    )
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        user = User(u).apply { smartOtpPinHash = hash }
-                    )
-                }
-                is Result.Error -> {
-                    _uiState.value = _uiState.value.copy(isLoading = false, error = res.message)
-                }
-                else -> {}
-            }
+    fun unlockSmartOtpAndGenerateToken(pin: String, amount: Double, targetAccount: String) {
+        val u = _uiState.value.user ?: run {
+            setError("Không xác định được hồ sơ bảo mật người dùng")
+            return
         }
+        if (_uiState.value.isSmartOtpLocked) {
+            setError("SmartOTP đã bị khóa do nhập sai PIN quá ${SecurityCryptoHelper.MAX_PIN_ATTEMPTS} lần. Vui lòng dùng OTP Email hoặc vào Hồ sơ để mở khóa.")
+            return
+        }
+        if (!_uiState.value.isSmartOtpDeviceBound) {
+            setError("SmartOTP đang gắn với thiết bị khác. Vui lòng kích hoạt lại trên máy này trong mục Hồ sơ -> Bảo mật.")
+            return
+        }
+        val creds = SecurityCryptoHelper.getLocalSmartOtpDevice(appContext, u.uid)
+        if (creds == null) {
+            setError("Không tìm thấy khóa Soft-Token trên thiết bị này. Vui lòng kích hoạt lại SmartOTP trong Hồ sơ.")
+            return
+        }
+        if (!SecurityCryptoHelper.verifyTransactionPin(u.uid, pin, u.smartOtpPinHash)) {
+            viewModelScope.launch {
+                _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+                when (val failRes = authRepository.recordSmartOtpPinFailure(u.uid, SecurityCryptoHelper.MAX_PIN_ATTEMPTS)) {
+                    is Result.Success -> {
+                        val (attempts, locked) = failRes.data
+                        val updatedUser = User(u).apply {
+                            smartOtpFailedAttempts = attempts
+                            isSmartOtpLocked = locked
+                        }
+                        val remaining = (SecurityCryptoHelper.MAX_PIN_ATTEMPTS - attempts).coerceAtLeast(0)
+                        _uiState.value = _uiState.value.copy(
+                            isLoading = false,
+                            user = updatedUser,
+                            wrongAttempts = attempts,
+                            isSmartOtpLocked = locked,
+                            error = if (locked) {
+                                "Đã nhập sai PIN ${SecurityCryptoHelper.MAX_PIN_ATTEMPTS} lần! SmartOTP đã bị khóa vĩnh viễn cho tới khi bạn mở khóa qua OTP Email trong Hồ sơ."
+                            } else {
+                                "Mã PIN SmartOTP không đúng (còn $remaining lần thử)"
+                            }
+                        )
+                    }
+                    else -> {
+                        val attempts = _uiState.value.wrongAttempts + 1
+                        val locked = attempts >= SecurityCryptoHelper.MAX_PIN_ATTEMPTS
+                        _uiState.value = _uiState.value.copy(
+                            isLoading = false,
+                            wrongAttempts = attempts,
+                            isSmartOtpLocked = locked,
+                            error = "Mã PIN SmartOTP không chính xác"
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            authRepository.resetSmartOtpPinFailures(u.uid)
+        }
+        val token = SecurityCryptoHelper.generateDynamicSmartOtp(
+            u.uid,
+            creds.secretHex,
+            pin,
+            amount,
+            targetAccount,
+            System.currentTimeMillis() / 1000L
+        )
+        _uiState.value = _uiState.value.copy(
+            error = null,
+            wrongAttempts = 0,
+            unlockedPinForToken = pin,
+            smartOtpToken = token
+        )
+    }
+
+    fun refreshSmartOtpToken(amount: Double, targetAccount: String) {
+        val u = _uiState.value.user ?: return
+        val unlockedPin = _uiState.value.unlockedPinForToken ?: return
+        val creds = SecurityCryptoHelper.getLocalSmartOtpDevice(appContext, u.uid) ?: return
+        val token = SecurityCryptoHelper.generateDynamicSmartOtp(
+            u.uid,
+            creds.secretHex,
+            unlockedPin,
+            amount,
+            targetAccount,
+            System.currentTimeMillis() / 1000L
+        )
+        _uiState.value = _uiState.value.copy(smartOtpToken = token)
     }
 
     fun markHighValueVerified() {
@@ -141,15 +216,21 @@ class OtpViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(error = msg)
     }
 
-    fun sendOutOfBandOtp(context: Context, amountText: String) {
+    fun sendOutOfBandOtp(amountText: String) {
         val now = System.currentTimeMillis()
         if (_uiState.value.isSendingOtp || now < _uiState.value.sentOtpExpiresAt) {
+            return
+        }
+        val email = _uiState.value.user?.email ?: ""
+        if (!OtpDeliveryService.isValidEmailAddress(email)) {
+            _uiState.value = _uiState.value.copy(
+                error = "Tài khoản chưa có Email hợp lệ để nhận OTP. Vui lòng dùng tab 'PIN SmartOTP'."
+            )
             return
         }
         if (!OtpDeliveryService.tryAcquireSendSlot(otpSessionKey, now, OtpDeliveryService.OTP_COOLDOWN_MS)) {
             return
         }
-        val u = _uiState.value.user
         val otp = generateOtp()
         activeSentOtp = otp
         val expiresAt = now + OtpDeliveryService.OTP_COOLDOWN_MS
@@ -157,15 +238,14 @@ class OtpViewModel @Inject constructor(
             isSendingOtp = true,
             sentOtpExpiresAt = expiresAt,
             deliveryNotice = null,
-            error = null
+            error = null,
+            wrongAttempts = 0
         )
         viewModelScope.launch {
             val res = OtpDeliveryHelper.deliverOtp(
-                context = context,
-                email = u?.email ?: "",
+                email = email,
                 otpCode = otp,
-                amountText = amountText,
-                allowDeviceNotification = true
+                amountText = amountText
             )
             if (res.isDelivered) {
                 _uiState.value = _uiState.value.copy(
@@ -185,7 +265,12 @@ class OtpViewModel @Inject constructor(
         }
     }
 
-    fun verifyAndExecute(method: TwoFactorMethod, code: String) {
+    fun verifyAndExecute(
+        method: TwoFactorMethod,
+        code: String,
+        amount: Double = 0.0,
+        targetAccount: String = ""
+    ) {
         val u = _uiState.value.user
         if (u == null) {
             setError("Không xác định được hồ sơ bảo mật người dùng")
@@ -202,19 +287,61 @@ class OtpViewModel @Inject constructor(
                     return
                 }
                 if (code != activeSentOtp) {
-                    setError("Mã OTP không đúng")
+                    val attempts = _uiState.value.wrongAttempts + 1
+                    val maxAttempts = OtpDeliveryService.MAX_OTP_WRONG_ATTEMPTS
+                    if (attempts >= maxAttempts) {
+                        activeSentOtp = ""
+                        _uiState.value = _uiState.value.copy(
+                            wrongAttempts = attempts,
+                            error = "Bạn đã nhập sai OTP $maxAttempts lần. Mã OTP hiện tại đã bị hủy để bảo mật, vui lòng gửi lại mã mới."
+                        )
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            wrongAttempts = attempts,
+                            error = "Mã OTP không đúng (còn ${maxAttempts - attempts} lần thử)"
+                        )
+                    }
                     return
                 }
                 code
             }
             TwoFactorMethod.SMART_OTP_PIN -> {
-                if (!SecurityCryptoHelper.verifyTransactionPin(u.uid, code, u.smartOtpPinHash)) {
-                    setError("Mã PIN SmartOTP không chính xác")
+                if (_uiState.value.isSmartOtpLocked) {
+                    setError("SmartOTP đang bị khóa do nhập sai PIN quá ${SecurityCryptoHelper.MAX_PIN_ATTEMPTS} lần.")
                     return
                 }
-                "SMARTOTP"
+                if (!_uiState.value.isSmartOtpDeviceBound) {
+                    setError("SmartOTP không thuộc thiết bị này. Vui lòng dùng OTP Email hoặc kích hoạt lại trong Hồ sơ.")
+                    return
+                }
+                val unlockedPin = _uiState.value.unlockedPinForToken
+                if (unlockedPin == null) {
+                    setError("Vui lòng nhập PIN mở khóa để sinh mã SmartOTP trước")
+                    return
+                }
+                val creds = SecurityCryptoHelper.getLocalSmartOtpDevice(appContext, u.uid)
+                if (creds == null) {
+                    setError("Không tìm thấy Soft-Token trên thiết bị")
+                    return
+                }
+                val epochNow = System.currentTimeMillis() / 1000L
+                val validDynamicOtp = SecurityCryptoHelper.verifyDynamicSmartOtp(
+                    u.uid,
+                    creds.secretHex,
+                    unlockedPin,
+                    amount,
+                    targetAccount,
+                    code,
+                    epochNow
+                )
+                if (!validDynamicOtp) {
+                    setError("Mã SmartOTP động không khớp hoặc đã hết 30s, vui lòng nhập mã mới nhất đang hiển thị")
+                    return
+                }
+                "SMARTOTP:$code"
             }
         }
+        _uiState.value = _uiState.value.copy(wrongAttempts = 0)
         executePendingTransaction(otpSignature)
     }
 
@@ -246,19 +373,26 @@ class OtpViewModel @Inject constructor(
                     bill = action.bill,
                     otp = otpSignature
                 )
+                is PendingAction.PayMortgage -> accountRepository.payMortgageInstallment(
+                    mortgageAccountId = action.mortgageAccountId,
+                    sourceCheckingId = action.sourceCheckingId,
+                    fullPayoff = action.fullPayoff,
+                    otp = otpSignature
+                )
             }
             when (result) {
                 is Result.Success -> {
                     when (action) {
                         is PendingAction.Transfer -> {
+                            val committedTx = (result.data as? Transaction) ?: action.transaction
                             val uid = auth.currentUser?.uid ?: ""
                             accountRepository.saveBeneficiary(
                                 ownerUserId = uid,
-                                accountNumber = action.transaction.toAccountNumber,
-                                recipientName = action.transaction.receiverName.ifBlank { action.transaction.toAccountNumber },
-                                bankName = action.transaction.toBankName
+                                accountNumber = committedTx.toAccountNumber,
+                                recipientName = committedTx.receiverName.ifBlank { committedTx.toAccountNumber },
+                                bankName = committedTx.toBankName
                             )
-                            BankingNotificationHelper.notifyTransactionSuccess(appContext, action.transaction)
+                            BankingNotificationHelper.notifyTransactionSuccess(appContext, committedTx)
                         }
                         is PendingAction.Deposit -> {
                             BankingNotificationHelper.markRecentSelfDepositWindow(12_000L)
@@ -277,6 +411,11 @@ class OtpViewModel @Inject constructor(
                             appContext,
                             "Thanh toán ${action.bill.provider} thành công",
                             "Số tiền -${action.bill.amount.toVnd()} • Mã KH/ĐT: ${action.bill.accountCode}."
+                        )
+                        is PendingAction.PayMortgage -> BankingNotificationHelper.notifyOperationSuccess(
+                            appContext,
+                            if (action.fullPayoff) "Tất toán khoản vay thành công" else "Thanh toán kỳ trả góp thành công",
+                            "Đã thanh toán ${action.amount.toVnd()} cho TK vay ${action.mortgageAccountNumber}."
                         )
                     }
                     pendingHolder.clear()
@@ -303,19 +442,11 @@ fun OtpScreen(
     onCancel: () -> Unit,
     viewModel: OtpViewModel = hiltViewModel()
 ) {
-    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
     var codeInput by remember { mutableStateOf("") }
-    var setupPin by remember { mutableStateOf("") }
-    var setupConfirmPin by remember { mutableStateOf("") }
+    var pinUnlockInput by remember { mutableStateOf("") }
     var method by remember { mutableStateOf(TwoFactorMethod.SENT_OTP) }
     var showFaceVerifyDialog by remember { mutableStateOf(false) }
-
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { _ ->
-        viewModel.sendOutOfBandOtp(context, amount.toVnd())
-    }
 
     val isHighValue = amount >= 5_000_000.0
     val needsHighValueCheck = isHighValue && !uiState.isHighValueVerified
@@ -482,7 +613,7 @@ fun OtpScreen(
                         selectedContainerColor = BankGold,
                         selectedLabelColor = BankBlueDark
                     ),
-                    label = { Text("Nhận OTP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("OTP qua Email", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
                     modifier = Modifier.weight(1f)
                 )
                 FilterChip(
@@ -493,52 +624,136 @@ fun OtpScreen(
                         selectedContainerColor = BankGold,
                         selectedLabelColor = BankBlueDark
                     ),
-                    label = { Text("PIN SmartOTP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("SmartOTP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
                     modifier = Modifier.weight(1f)
                 )
             }
 
-            if (method == TwoFactorMethod.SMART_OTP_PIN && uiState.user?.smartOtpPinHash.isNullOrBlank()) {
+            val smartOtpPinConfigured = uiState.user?.smartOtpPinHash?.isNotBlank() == true
+            val canShowStandardInput = method == TwoFactorMethod.SENT_OTP ||
+                (smartOtpPinConfigured && !uiState.isSmartOtpLocked && uiState.isSmartOtpDeviceBound && uiState.unlockedPinForToken != null)
+
+            if (method == TwoFactorMethod.SMART_OTP_PIN && !smartOtpPinConfigured) {
+                Spacer(Modifier.height(10.dp))
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Chưa kích hoạt SmartOTP", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = BankBlueDark)
+                        Text(
+                            "Để đảm bảo chuẩn bảo mật 2FA, bạn không thể tự tạo PIN ngay tại màn hình chuyển khoản. Vui lòng dùng tab 'OTP qua Email' cho giao dịch này hoặc vào Hồ sơ -> Bảo mật để kích hoạt SmartOTP Soft-Token.",
+                            fontSize = 12.sp, color = BankTextMuted
+                        )
+                    }
+                }
+            } else if (method == TwoFactorMethod.SMART_OTP_PIN && uiState.isSmartOtpLocked) {
+                Spacer(Modifier.height(10.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("SmartOTP đã bị khóa", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = BankRed)
+                        Text(
+                            "Bạn đã nhập sai PIN SmartOTP quá ${SecurityCryptoHelper.MAX_PIN_ATTEMPTS} lần. Hãy dùng tab 'OTP qua Email' cho giao dịch này hoặc vào Hồ sơ -> Bảo mật để mở khóa lại bằng Email.",
+                            fontSize = 12.sp, color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            } else if (method == TwoFactorMethod.SMART_OTP_PIN && !uiState.isSmartOtpDeviceBound) {
+                Spacer(Modifier.height(10.dp))
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFBEB))
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("SmartOTP gắn trên thiết bị khác", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color(0xFF92400E))
+                        Text(
+                            "Soft-Token SmartOTP chỉ hoạt động trên đúng chiếc điện thoại đã kích hoạt để chống lộ PIN khi đăng nhập ở máy lạ. Vui lòng dùng 'OTP qua Email' hoặc vào Hồ sơ -> Bảo mật để kích hoạt lại trên máy này.",
+                            fontSize = 12.sp, color = Color(0xFF78350F)
+                        )
+                    }
+                }
+            } else if (method == TwoFactorMethod.SMART_OTP_PIN && uiState.unlockedPinForToken == null) {
                 Spacer(Modifier.height(10.dp))
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Kích hoạt SmartOTP lần đầu", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = BankBlue)
+                        Text("Bước 1: Mở khóa SmartOTP Soft-Token", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = BankBlueDark)
                         Text(
-                            "Tạo Mã PIN SmartOTP 6 số bảo mật (mã hóa SHA-256). Dùng thay cho OTP khi không có mạng SMS.",
+                            "Nhập mã PIN 6 số để mở khóa Soft-Token gắn trên thiết bị này và sinh mã SmartOTP động (30s) cho giao dịch.",
                             fontSize = 12.sp, color = BankTextMuted
                         )
                         OutlinedTextField(
-                            value = setupPin,
-                            onValueChange = { if (it.length <= 6) setupPin = it.filter { c -> c.isDigit() } },
-                            label = { Text("Tạo mã PIN 6 số") },
+                            value = pinUnlockInput,
+                            onValueChange = { if (it.length <= 6) pinUnlockInput = it.filter { c -> c.isDigit() } },
+                            label = { Text("PIN mở khóa SmartOTP (6 số)") },
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            singleLine = true, modifier = Modifier.fillMaxWidth()
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        OutlinedTextField(
-                            value = setupConfirmPin,
-                            onValueChange = { if (it.length <= 6) setupConfirmPin = it.filter { c -> c.isDigit() } },
-                            label = { Text("Nhập lại mã PIN") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            singleLine = true, modifier = Modifier.fillMaxWidth()
-                        )
-                        uiState.error?.let { Text(it, color = BankRed, fontSize = 12.sp) }
+                        uiState.error?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, color = BankRed, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
                         Button(
                             onClick = {
-                                if (setupPin.length == 6 && setupPin == setupConfirmPin) {
-                                    viewModel.setupSmartOtpPin(setupPin)
-                                } else {
-                                    viewModel.setError("Mã PIN phải đủ 6 số và khớp nhau")
-                                }
+                                val entered = pinUnlockInput
+                                pinUnlockInput = ""
+                                viewModel.unlockSmartOtpAndGenerateToken(entered, amount, targetAccount)
                             },
-                            enabled = !uiState.isLoading && setupPin.length == 6,
+                            enabled = pinUnlockInput.length == 6 && !uiState.isLoading,
+                            colors = ButtonDefaults.buttonColors(containerColor = BankBlue),
                             modifier = Modifier.fillMaxWidth().height(48.dp)
-                        ) { Text("Kích hoạt SmartOTP", fontWeight = FontWeight.Bold) }
+                        ) {
+                            Text("Mở khóa & Sinh mã SmartOTP", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
-            } else {
-                if (method == TwoFactorMethod.SENT_OTP) {
+            }
+
+            if (canShowStandardInput) {
+                if (method == TwoFactorMethod.SMART_OTP_PIN) {
+                    LaunchedEffect(uiState.unlockedPinForToken, amount, targetAccount) {
+                        while (uiState.unlockedPinForToken != null) {
+                            delay(1000L)
+                            viewModel.refreshSmartOtpToken(amount, targetAccount)
+                        }
+                    }
+                    uiState.smartOtpToken?.let { token ->
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            color = BankGold.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier.padding(14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    "Mã SmartOTP động (gắn thiết bị & giao dịch này)",
+                                    fontSize = 11.sp, color = Color.White.copy(alpha = 0.85f)
+                                )
+                                Text(
+                                    token.spacedCode,
+                                    fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+                                    color = BankGold, letterSpacing = 3.sp
+                                )
+                                Text(
+                                    "Hết hạn sau ${token.remainingSeconds}s • Tự đổi mã theo chu kỳ 30s",
+                                    fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f)
+                                )
+                                TextButton(
+                                    onClick = { codeInput = token.code },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Điền mã SmartOTP vào ô xác nhận", color = BankGold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                } else if (method == TwoFactorMethod.SENT_OTP) {
                     Spacer(Modifier.height(10.dp))
                     var otpCountdown by remember(uiState.sentOtpExpiresAt) {
                         mutableIntStateOf(
@@ -558,14 +773,7 @@ fun OtpScreen(
                         enabled = !uiState.isSendingOtp && otpCountdown == 0,
                         onClick = {
                             if (uiState.isSendingOtp || otpCountdown > 0) return@OutlinedButton
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-                                PackageManager.PERMISSION_GRANTED
-                            ) {
-                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                viewModel.sendOutOfBandOtp(context, amount.toVnd())
-                            }
+                            viewModel.sendOutOfBandOtp(amount.toVnd())
                         },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().height(46.dp)
@@ -573,14 +781,14 @@ fun OtpScreen(
                         if (uiState.isSendingOtp) {
                             CircularProgressIndicator(Modifier.size(16.dp), color = BankGold, strokeWidth = 2.dp)
                         } else {
-                            Icon(Icons.Default.NotificationsActive, null, tint = BankGold, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Email, null, tint = BankGold, modifier = Modifier.size(18.dp))
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(
                             when {
-                                uiState.isSendingOtp -> "Đang gửi mã OTP..."
-                                otpCountdown > 0 -> "Đã gửi mã OTP • Chờ ${otpCountdown}s"
-                                uiState.sentOtpExpiresAt == 0L -> "Gửi mã OTP về thiết bị / Email"
+                                uiState.isSendingOtp -> "Đang gửi mã OTP về Email..."
+                                otpCountdown > 0 -> "Đã gửi OTP qua Email • Chờ ${otpCountdown}s"
+                                uiState.sentOtpExpiresAt == 0L -> "Gửi mã OTP về Email"
                                 else -> "Gửi lại mã OTP mới"
                             },
                             color = if (!uiState.isSendingOtp && otpCountdown == 0) Color.White else Color.White.copy(alpha = 0.65f),
@@ -614,13 +822,12 @@ fun OtpScreen(
                         Text(
                             when (method) {
                                 TwoFactorMethod.SENT_OTP -> "Nhập mã OTP 6 số vừa nhận"
-                                TwoFactorMethod.SMART_OTP_PIN -> "Nhập Mã PIN SmartOTP (6 số)"
+                                TwoFactorMethod.SMART_OTP_PIN -> "Nhập mã SmartOTP 6 số vừa sinh"
                             }
                         )
                     },
                     leadingIcon = { Icon(Icons.Default.Pin, null, tint = Color.White) },
-                    visualTransformation = if (method == TwoFactorMethod.SMART_OTP_PIN)
-                        PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+                    visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                     singleLine = true,
                     isError = !uiState.error.isNullOrBlank(),
@@ -645,10 +852,11 @@ fun OtpScreen(
                         if (needsHighValueCheck) {
                             viewModel.setError("Vui lòng hoàn tất xác thực Khuôn mặt / Vân tay trước")
                         } else {
-                            viewModel.verifyAndExecute(method, codeInput)
+                            viewModel.verifyAndExecute(method, codeInput, amount, targetAccount)
                         }
                     },
-                    enabled = codeInput.length == 6 && !uiState.isLoading,
+                    enabled = codeInput.length == 6 && !uiState.isLoading &&
+                        !(method == TwoFactorMethod.SMART_OTP_PIN && uiState.isSmartOtpLocked),
                     colors = ButtonDefaults.buttonColors(containerColor = BankGold),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                     shape = RoundedCornerShape(14.dp)

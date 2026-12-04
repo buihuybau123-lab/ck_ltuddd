@@ -33,9 +33,11 @@ import com.tdtu.bankingapp.data.model.*
 import com.tdtu.bankingapp.domain.repository.AccountRepository
 import com.tdtu.bankingapp.domain.repository.AuthRepository
 import com.tdtu.bankingapp.presentation.theme.*
+import com.tdtu.bankingapp.util.MockInterbankHelper
 import com.tdtu.bankingapp.util.PendingAction
 import com.tdtu.bankingapp.util.PendingTransactionHolder
 import com.tdtu.bankingapp.util.Result
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper
 import com.tdtu.bankingapp.util.toVnd
 import com.tdtu.bankingapp.util.toVndWords
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -48,8 +50,10 @@ import javax.inject.Inject
 data class TransferUiState(
     val sourceAccount: Account? = null,
     val senderName: String = "",
+    val todayTransferred: Double = 0.0,
     val recipientName: String? = null,
     val recipientFound: Boolean? = null,
+    val isInterbankDemo: Boolean = false,
     val isLookingUp: Boolean = false,
     val isLoading: Boolean = false,
     val error: String? = null,
@@ -96,7 +100,13 @@ class TransferViewModel @Inject constructor(
                 }
             }
             when (val r = accountRepository.getAccountById(accountId)) {
-                is Result.Success -> _uiState.value = _uiState.value.copy(sourceAccount = r.data)
+                is Result.Success -> {
+                    val todayTotal = accountRepository.getTodayOutgoingTransferTotal(accountId)
+                    _uiState.value = _uiState.value.copy(
+                        sourceAccount = r.data,
+                        todayTransferred = todayTotal
+                    )
+                }
                 is Result.Error -> _uiState.value = _uiState.value.copy(error = r.message)
                 else -> {}
             }
@@ -106,39 +116,65 @@ class TransferViewModel @Inject constructor(
     fun lookupRecipient(accountNumber: String, bankName: String) {
         lookupJob?.cancel()
         val clean = accountNumber.trim().replace(" ", "")
-        if (bankName != "TDTU Bank" || clean.length < 10) {
-            _uiState.value = _uiState.value.copy(
-                recipientName = null,
-                recipientFound = null,
-                isLookingUp = false
-            )
-            return
-        }
-        lookupJob = viewModelScope.launch {
-            delay(350)
-            _uiState.value = _uiState.value.copy(isLookingUp = true, error = null)
-            when (val res = accountRepository.lookupRecipientByAccountNumber(clean)) {
-                is Result.Success -> {
-                    val found = res.data
-                    _uiState.value = _uiState.value.copy(
-                        isLookingUp = false,
-                        recipientFound = found != null,
-                        recipientName = found?.second
-                    )
+        if (bankName == MockInterbankHelper.INTERNAL_BANK_NAME) {
+            if (clean.length < 10) {
+                _uiState.value = _uiState.value.copy(
+                    recipientName = null,
+                    recipientFound = null,
+                    isInterbankDemo = false,
+                    isLookingUp = false
+                )
+                return
+            }
+            lookupJob = viewModelScope.launch {
+                delay(350)
+                _uiState.value = _uiState.value.copy(isLookingUp = true, isInterbankDemo = false, error = null)
+                when (val res = accountRepository.lookupRecipientByAccountNumber(clean)) {
+                    is Result.Success -> {
+                        val found = res.data
+                        _uiState.value = _uiState.value.copy(
+                            isLookingUp = false,
+                            recipientFound = found != null,
+                            recipientName = found?.second,
+                            isInterbankDemo = false
+                        )
+                    }
+                    else -> {
+                        _uiState.value = _uiState.value.copy(
+                            isLookingUp = false,
+                            recipientFound = false,
+                            recipientName = null,
+                            isInterbankDemo = false
+                        )
+                    }
                 }
-                else -> {
-                    _uiState.value = _uiState.value.copy(
-                        isLookingUp = false,
-                        recipientFound = false,
-                        recipientName = null
-                    )
-                }
+            }
+        } else {
+            if (clean.length < 8) {
+                _uiState.value = _uiState.value.copy(
+                    recipientName = null,
+                    recipientFound = null,
+                    isInterbankDemo = true,
+                    isLookingUp = false
+                )
+                return
+            }
+            lookupJob = viewModelScope.launch {
+                delay(280)
+                _uiState.value = _uiState.value.copy(isLookingUp = true, isInterbankDemo = true, error = null)
+                val found = MockInterbankHelper.lookupAccount(clean, bankName)
+                _uiState.value = _uiState.value.copy(
+                    isLookingUp = false,
+                    recipientFound = found != null,
+                    recipientName = found?.fullName,
+                    isInterbankDemo = true
+                )
             }
         }
     }
 
     /**
-     * Validates balance & destination account first, then queues PendingAction.Transfer
+     * Validates permissions, daily limits, balance & destination account first, then queues PendingAction.Transfer
      * so that the transaction is ONLY persisted in Firestore after 2FA succeeds.
      */
     fun prepareTransfer(
@@ -153,15 +189,30 @@ class TransferViewModel @Inject constructor(
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
 
             val source = _uiState.value.sourceAccount
-            val fee = if (bankName == "TDTU Bank") 0.0 else 11000.0
-            if (source == null || !source.isActive) {
-                _uiState.value = _uiState.value.copy(isLoading = false, error = "Tài khoản nguồn không tồn tại hoặc đã bị khóa")
+            val permErr = TransactionAnalyticsHelper.validateAccountTypePermission(source, "TRANSFER")
+            if (permErr != null) {
+                _uiState.value = _uiState.value.copy(isLoading = false, error = permErr)
                 return@launch
             }
-            if (source.accountNumber == cleanTarget) {
+            val amtErr = TransactionAnalyticsHelper.validateTransactionAmount(amount)
+            if (amtErr != null) {
+                _uiState.value = _uiState.value.copy(isLoading = false, error = amtErr)
+                return@launch
+            }
+
+            val fee = MockInterbankHelper.calculateFee(bankName)
+            if (source!!.accountNumber == cleanTarget && bankName == MockInterbankHelper.INTERNAL_BANK_NAME) {
                 _uiState.value = _uiState.value.copy(isLoading = false, error = "Không thể chuyển khoản cho chính tài khoản nguồn")
                 return@launch
             }
+
+            val freshToday = accountRepository.getTodayOutgoingTransferTotal(fromAccountId)
+            val limitErr = TransactionAnalyticsHelper.validateDailyTransferLimit(freshToday, amount)
+            if (limitErr != null) {
+                _uiState.value = _uiState.value.copy(isLoading = false, todayTransferred = freshToday, error = limitErr)
+                return@launch
+            }
+
             if (source.balance < amount + fee) {
                 _uiState.value = _uiState.value.copy(isLoading = false, error = "Số dư không đủ (cần ${(amount + fee).toVnd()})")
                 return@launch
@@ -169,7 +220,7 @@ class TransferViewModel @Inject constructor(
 
             var targetAccountId = ""
             var receiverName = ""
-            if (bankName == "TDTU Bank") {
+            if (bankName == MockInterbankHelper.INTERNAL_BANK_NAME) {
                 val lookup = when (val r = accountRepository.lookupRecipientByAccountNumber(cleanTarget)) {
                     is Result.Success -> r.data
                     else -> null
@@ -181,8 +232,25 @@ class TransferViewModel @Inject constructor(
                     )
                     return@launch
                 }
+                if (lookup.first.toAccountType() == AccountType.MORTGAGE) {
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        error = "Không thể chuyển khoản trực tiếp vào Tài khoản Vay thế chấp"
+                    )
+                    return@launch
+                }
                 targetAccountId = lookup.first.accountId
                 receiverName = lookup.second
+            } else {
+                val interbankLookup = MockInterbankHelper.lookupAccount(cleanTarget, bankName)
+                if (interbankLookup == null) {
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        error = "Số tài khoản $cleanTarget tại $bankName không hợp lệ (cần 8–16 chữ số)"
+                    )
+                    return@launch
+                }
+                receiverName = interbankLookup.fullName
             }
 
             val sender = _uiState.value.senderName.ifBlank { source.accountNumber }
@@ -202,6 +270,7 @@ class TransferViewModel @Inject constructor(
             pendingHolder.set(PendingAction.Transfer(tx))
             _uiState.value = _uiState.value.copy(
                 isLoading = false,
+                todayTransferred = freshToday,
                 readyForOtp = Pair(amount + fee, "$cleanTarget ($bankName)")
             )
         }
@@ -229,7 +298,7 @@ fun TransferScreen(
     var bankMenuExpanded by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
 
-    val banks = listOf("TDTU Bank", "Vietcombank", "BIDV", "Techcombank", "MB Bank", "VPBank")
+    val banks = remember { MockInterbankHelper.getAllBankSelectorNames() }
 
     LaunchedEffect(sourceAccountId) { viewModel.loadSourceAccount(sourceAccountId) }
 
@@ -374,6 +443,35 @@ fun TransferScreen(
                 }
             }
 
+            val sampleAcc = MockInterbankHelper.getSampleAccountForBank(selectedBank)
+            if (selectedBank != MockInterbankHelper.INTERNAL_BANK_NAME && sampleAcc != null) {
+                Surface(
+                    color = BankBlue.copy(alpha = 0.06f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "Chuyển nhanh NAPAS 24/7 (Mô phỏng)",
+                            fontSize = 11.sp,
+                            color = BankBlueDark,
+                            fontWeight = FontWeight.Medium
+                        )
+                        AssistChip(
+                            onClick = {
+                                toAccountNumber = sampleAcc
+                                viewModel.lookupRecipient(sampleAcc, selectedBank)
+                            },
+                            label = { Text("Dùng STK mẫu: $sampleAcc", fontSize = 11.sp) }
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = toAccountNumber,
                 onValueChange = {
@@ -392,12 +490,17 @@ fun TransferScreen(
                 singleLine = true, modifier = Modifier.fillMaxWidth()
             )
 
-            // Live Firestore Recipient Lookup Indicator
+            // Live Recipient Lookup Indicator (Internal Firestore + Mock NAPAS 24/7 Interbank)
             if (uiState.isLookingUp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
-                    Text("Đang kiểm tra tài khoản người nhận...", fontSize = 12.sp, color = BankTextMuted)
+                    Text(
+                        if (uiState.isInterbankDemo) "Đang tra cứu liên ngân hàng $selectedBank..."
+                        else "Đang kiểm tra tài khoản người nhận...",
+                        fontSize = 12.sp,
+                        color = BankTextMuted
+                    )
                 }
             } else if (uiState.recipientFound == true && uiState.recipientName != null) {
                 Surface(
@@ -409,12 +512,17 @@ fun TransferScreen(
                         Icon(Icons.Default.CheckCircle, null, tint = BankGreen, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Column {
-                            Text("Người nhận hợp lệ", fontSize = 11.sp, color = BankGreen)
+                            Text(
+                                if (uiState.isInterbankDemo) "Tài khoản $selectedBank (Mô phỏng NAPAS 24/7)"
+                                else "Người nhận hợp lệ tại TDTU Bank",
+                                fontSize = 11.sp,
+                                color = BankGreen
+                            )
                             Text(uiState.recipientName!!.uppercase(), fontWeight = FontWeight.Bold, color = BankBlueDark)
                         }
                     }
                 }
-            } else if (uiState.recipientFound == false && selectedBank == "TDTU Bank") {
+            } else if (uiState.recipientFound == false) {
                 Surface(
                     color = BankRed.copy(alpha = 0.1f),
                     shape = RoundedCornerShape(12.dp),
@@ -423,7 +531,14 @@ fun TransferScreen(
                     Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.ErrorOutline, null, tint = BankRed, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Số tài khoản không tồn tại hoặc đã bị khóa tại TDTU Bank", fontSize = 12.sp, color = BankRed)
+                        Text(
+                            if (selectedBank == MockInterbankHelper.INTERNAL_BANK_NAME)
+                                "Số tài khoản không tồn tại hoặc đã bị khóa tại TDTU Bank"
+                            else
+                                "Số tài khoản không hợp lệ tại $selectedBank (cần 8–16 chữ số, khác dãy 0/9 lặp)",
+                            fontSize = 12.sp,
+                            color = BankRed
+                        )
                     }
                 }
             }
@@ -482,13 +597,18 @@ fun TransferScreen(
                 modifier = Modifier.fillMaxWidth(), maxLines = 3
             )
 
-            val fee = if (selectedBank == "TDTU Bank") 0.0 else 11000.0
+            val fee = MockInterbankHelper.calculateFee(selectedBank)
+            val remainingDaily = (TransactionAnalyticsHelper.DAILY_TRANSFER_LIMIT_VND - uiState.todayTransferred).coerceAtLeast(0.0)
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                Text("Hạn mức còn lại hôm nay:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(0.6f))
+                Text("${remainingDaily.toVnd()} / 200.000.000 ₫", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = BankBlueDark)
+            }
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 Text("Phí giao dịch:", color = MaterialTheme.colorScheme.onSurface.copy(0.6f))
                 if (fee == 0.0) {
                     Text("Miễn phí", color = BankGreen, fontWeight = FontWeight.Bold)
                 } else {
-                    Text(fee.toVnd(), color = BankRed, fontWeight = FontWeight.Medium)
+                    Text("${fee.toVnd()} (NAPAS 24/7)", color = BankRed, fontWeight = FontWeight.Medium)
                 }
             }
 

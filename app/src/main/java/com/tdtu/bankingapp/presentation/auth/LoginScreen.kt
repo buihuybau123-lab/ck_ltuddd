@@ -35,6 +35,47 @@ fun LoginScreen(
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var showForgotDialog by remember { mutableStateOf(false) }
+    var forgotEmail by remember { mutableStateOf("") }
+
+    if (showForgotDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!uiState.isLoading) showForgotDialog = false },
+            title = { Text("Quên mật khẩu?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Nhập email đã đăng ký tài khoản TDTU Banking để nhận liên kết đặt lại mật khẩu.",
+                        fontSize = 13.sp,
+                        color = BankTextMuted
+                    )
+                    OutlinedTextField(
+                        value = forgotEmail,
+                        onValueChange = { forgotEmail = it; viewModel.clearError() },
+                        label = { Text("Email đăng ký") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !uiState.isLoading && forgotEmail.trim().contains("@"),
+                    onClick = {
+                        viewModel.sendPasswordReset(forgotEmail)
+                        showForgotDialog = false
+                    }
+                ) { Text("Gửi email đặt lại") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !uiState.isLoading,
+                    onClick = { showForgotDialog = false }
+                ) { Text("Hủy") }
+            }
+        )
+    }
 
     LaunchedEffect(uiState.isSuccess) {
         if (uiState.isSuccess && uiState.user != null) {
@@ -192,6 +233,38 @@ fun LoginScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = {
+                                forgotEmail = email
+                                viewModel.clearError()
+                                viewModel.clearResetNotice()
+                                showForgotDialog = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Text("Quên mật khẩu?", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    uiState.resetNotice?.let { notice ->
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            color = BankGreen.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.CheckCircle, null, tint = BankGreen, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(notice, color = Color(0xFF065F46), fontSize = 12.sp)
+                            }
+                        }
+                    }
 
                     uiState.error?.let {
                         Spacer(Modifier.height(12.dp))

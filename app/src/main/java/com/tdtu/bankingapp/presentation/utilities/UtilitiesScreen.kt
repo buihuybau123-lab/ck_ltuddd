@@ -73,9 +73,7 @@ class UtilitiesViewModel @Inject constructor(
         if (uid != null) {
             viewModelScope.launch {
                 accountRepository.getAccountsByUserFlow(uid).collect { list ->
-                    _accounts.value = list
-                        .filter { it.toAccountType() != AccountType.MORTGAGE }
-                        .sortedBy { it.toAccountType() != AccountType.CHECKING }
+                    _accounts.value = list.filter { it.toAccountType() == AccountType.CHECKING }
                 }
             }
             viewModelScope.launch {
@@ -95,7 +93,7 @@ class UtilitiesViewModel @Inject constructor(
         amount: Double
     ): Boolean {
         if (account == null) {
-            _error.value = "Bạn chưa có tài khoản thanh toán để thực hiện giao dịch"
+            _error.value = "Bạn cần có Tài khoản Thanh toán (Checking) để thanh toán hóa đơn & tiện ích"
             return false
         }
         if (amount <= 0) {
@@ -429,7 +427,7 @@ private fun InteractiveUtilitySheet(
             } else {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
                     Text(
-                        "Bạn chưa có tài khoản ngân hàng. Vui lòng liên hệ Nhân viên ngân hàng tại chi nhánh để mở tài khoản trước khi thanh toán!",
+                        "Bạn cần có Tài khoản Thanh toán (Checking) để thanh toán hóa đơn & tiện ích. Vui lòng liên hệ Nhân viên ngân hàng tại chi nhánh để mở tài khoản!",
                         Modifier.padding(12.dp), fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )

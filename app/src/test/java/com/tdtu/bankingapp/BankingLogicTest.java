@@ -11,6 +11,7 @@ import com.tdtu.bankingapp.data.model.User;
 import com.tdtu.bankingapp.util.BankingFormatters;
 import com.tdtu.bankingapp.util.BankingNotificationHelper;
 import com.tdtu.bankingapp.util.FaceVectorHelper;
+import com.tdtu.bankingapp.util.MockInterbankHelper;
 import com.tdtu.bankingapp.util.OtpDeliveryService;
 import com.tdtu.bankingapp.util.PasswordStrengthHelper;
 import com.tdtu.bankingapp.util.PendingAction;
@@ -20,7 +21,9 @@ import com.tdtu.bankingapp.util.SessionTimeoutHelper;
 import com.tdtu.bankingapp.util.SessionTimeoutHelper.TimeoutAction;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.ExpenseCategory;
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.MortgageInstallmentBreakdown;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.OfficerBankStats;
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.SavingInterestBreakdown;
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper.SpendingStats;
 import com.google.firebase.Timestamp;
 import org.junit.Test;
@@ -710,5 +713,274 @@ public class BankingLogicTest {
         } finally {
             SessionTimeoutHelper.setTimestampStoreForTest(null);
         }
+    }
+
+    @Test
+    public void mockInterbankLookupFeeAndQrParsingWorkCorrectly() {
+        List<String> banks = MockInterbankHelper.getAllBankSelectorNames();
+        assertTrue(banks.contains(MockInterbankHelper.INTERNAL_BANK_NAME));
+        assertTrue(banks.contains("Vietcombank"));
+        assertEquals(0.0, MockInterbankHelper.calculateFee(MockInterbankHelper.INTERNAL_BANK_NAME), 0.01);
+        assertEquals(11_000.0, MockInterbankHelper.calculateFee("Vietcombank"), 0.01);
+
+        String sampleAcc = MockInterbankHelper.getSampleAccountForBank("Vietcombank");
+        assertNotNull(sampleAcc);
+        MockInterbankHelper.InterbankRecipient preset =
+                MockInterbankHelper.lookupAccount(sampleAcc, "Vietcombank");
+        assertNotNull(preset);
+        assertEquals("NGUYEN MINH TUAN", preset.getFullName());
+        assertTrue(preset.isPresetSample());
+
+        // Valid external 10-digit non-repeating account resolves deterministically
+        MockInterbankHelper.InterbankRecipient dyn1 =
+                MockInterbankHelper.lookupAccount("1234567890", "BIDV");
+        MockInterbankHelper.InterbankRecipient dyn2 =
+                MockInterbankHelper.lookupAccount("1234567890", "BIDV");
+        assertNotNull(dyn1);
+        assertNotNull(dyn2);
+        assertEquals(dyn1.getFullName(), dyn2.getFullName());
+
+        // Invalid/repeating test accounts return null
+        assertNull(MockInterbankHelper.lookupAccount("0000000000", "Vietcombank"));
+        assertNull(MockInterbankHelper.lookupAccount("123", "BIDV"));
+
+        MockInterbankHelper.QrTransferPayload qrInternal =
+                MockInterbankHelper.parseQrContent("TDTUBANK|1000001234");
+        assertEquals("1000001234", qrInternal.getAccountNumber());
+        assertEquals(MockInterbankHelper.INTERNAL_BANK_NAME, qrInternal.getBankName());
+
+        MockInterbankHelper.QrTransferPayload qrInterbank =
+                MockInterbankHelper.parseQrContent("INTERBANK|VCB|1029384756|Nguyen Minh Anh");
+        assertEquals("1029384756", qrInterbank.getAccountNumber());
+        assertEquals("Vietcombank", qrInterbank.getBankName());
+    }
+
+    @Test
+    public void interestAndMortgageBreakdownsComputeAccurateAmounts() {
+        SavingInterestBreakdown bd =
+                TransactionAnalyticsHelper.calculateSavingInterest(100_000_000.0, 6.0, 12);
+        assertEquals(500_000.0, bd.getMonthlyInterest(), 1.0);
+        assertEquals(6_000_000.0, bd.getTermTotalInterest(), 1.0);
+        assertEquals(106_000_000.0, bd.getMaturityTotal(), 1.0);
+
+        double early30d = TransactionAnalyticsHelper.calculateEarlyWithdrawalInterest(100_000_000.0, 30);
+        double expectedEarly = 100_000_000.0 * 0.005 * 30.0 / 365.0;
+        assertEquals(expectedEarly, early30d, 1.0);
+
+        Account mortgage = new Account();
+        mortgage.setType(AccountType.MORTGAGE.name());
+        mortgage.setLoanAmount(120_000_000.0);
+        mortgage.setLoanInterestRate(12.0);
+        mortgage.setRemainingMonths(12);
+        mortgage.setMonthlyPayment(TransactionAnalyticsHelper.calculateMortgageMonthlyPayment(120_000_000.0, 12.0, 12));
+
+        MortgageInstallmentBreakdown mBd =
+                TransactionAnalyticsHelper.calculateMortgageInstallmentBreakdown(mortgage);
+        assertEquals(1_200_000.0, mBd.getInterestThisPeriod(), 1.0);
+        assertTrue(mBd.getPrincipalThisPeriod() > 0.0);
+        assertEquals(mBd.getTotalThisPeriod(), mBd.getPrincipalThisPeriod() + mBd.getInterestThisPeriod(), 1.0);
+        assertEquals(120_000_000.0 + 1_200_000.0, mBd.getPayoffTotal(), 1.0);
+    }
+
+    @Test
+    public void bankingBusinessRulesEnforceAccountPermissionsLimitsAndOtpAttempts() {
+        assertNotNull(TransactionAnalyticsHelper.validateTransactionAmount(0.0));
+        assertNotNull(TransactionAnalyticsHelper.validateTransactionAmount(-1000.0));
+        assertNull(TransactionAnalyticsHelper.validateTransactionAmount(50_000.0));
+
+        Account checking = new Account();
+        checking.setType(AccountType.CHECKING.name());
+        checking.setActive(true);
+        assertNull(TransactionAnalyticsHelper.validateAccountTypePermission(checking, "TRANSFER"));
+        assertNull(TransactionAnalyticsHelper.validateAccountTypePermission(checking, "BILL_PAYMENT"));
+
+        Account saving = new Account();
+        saving.setType(AccountType.SAVING.name());
+        saving.setActive(true);
+        assertNotNull(TransactionAnalyticsHelper.validateAccountTypePermission(saving, "TRANSFER"));
+        assertNotNull(TransactionAnalyticsHelper.validateAccountTypePermission(saving, "BILL_PAYMENT"));
+        assertNull(TransactionAnalyticsHelper.validateAccountTypePermission(saving, "DEPOSIT"));
+        assertNull(TransactionAnalyticsHelper.validateAccountTypePermission(saving, "WITHDRAW"));
+
+        Account mortgage = new Account();
+        mortgage.setType(AccountType.MORTGAGE.name());
+        mortgage.setActive(true);
+        assertNotNull(TransactionAnalyticsHelper.validateAccountTypePermission(mortgage, "TRANSFER"));
+        assertNotNull(TransactionAnalyticsHelper.validateAccountTypePermission(mortgage, "DEPOSIT"));
+        assertNotNull(TransactionAnalyticsHelper.validateAccountTypePermission(mortgage, "WITHDRAW"));
+        assertNotNull(TransactionAnalyticsHelper.validateAccountTypePermission(mortgage, "WITHDRAWAL"));
+        assertNull(TransactionAnalyticsHelper.validateAccountTypePermission(mortgage, "PAY_MORTGAGE"));
+
+        assertNull(TransactionAnalyticsHelper.validateDailyTransferLimit(150_000_000.0, 50_000_000.0));
+        assertNotNull(TransactionAnalyticsHelper.validateDailyTransferLimit(150_000_000.0, 60_000_000.0));
+
+        assertEquals(5, OtpDeliveryService.MAX_OTP_WRONG_ATTEMPTS);
+        assertFalse(OtpDeliveryService.isValidEmailAddress(null));
+        assertFalse(OtpDeliveryService.isValidEmailAddress(""));
+        assertFalse(OtpDeliveryService.isValidEmailAddress("user@invalid"));
+        assertTrue(OtpDeliveryService.isValidEmailAddress("khachhang@tdtu.edu.vn"));
+
+        // Must never silently fall back to local notification when out-of-band email is invalid
+        OtpDeliveryService.OtpDeliveryResult invalidEmailRes =
+                OtpDeliveryService.deliverOtpBlocking("invalid-email", "123456", "100.000 ₫");
+        assertFalse(invalidEmailRes.isDelivered());
+        assertTrue(invalidEmailRes.getNotice().contains("SmartOTP"));
+
+        PendingTransactionHolder holder = new PendingTransactionHolder();
+        holder.set(new PendingAction.PayMortgage(
+                "m-1", "3000001111", "c-1", false, 10_000_000.0, "Thanh toán kỳ trả góp vay 3000001111"
+        ));
+        PendingAction peeked = holder.get();
+        assertTrue(peeked instanceof PendingAction.PayMortgage);
+        holder.clear();
+        assertNull(holder.get());
+    }
+
+    @Test
+    public void smartOtpSoftTokenDeviceBindingAndWeakPinPolicyWorkAccurately() {
+        assertEquals(5, SecurityCryptoHelper.MAX_PIN_ATTEMPTS);
+
+        // Weak / trivial PINs must be rejected
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("12345"));
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("000000"));
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("111111"));
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("123456"));
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("654321"));
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("121212"));
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("112233"));
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("123123"));
+        assertNotNull(SecurityCryptoHelper.validateSmartOtpPinFormat("258046", "258046"));
+
+        assertNull(SecurityCryptoHelper.validateSmartOtpPinFormat("258046"));
+        assertNull(SecurityCryptoHelper.validateSmartOtpPinFormat("739152", "258046"));
+
+        // Device seed binding + HMAC-SHA256 30s dynamic SmartOTP
+        final java.util.Map<String, String> fakeSeeds = new java.util.HashMap<>();
+        SecurityCryptoHelper.setDeviceSeedStoreForTest(new SecurityCryptoHelper.DeviceSeedStore() {
+            @Override
+            public String load(String uid) {
+                return fakeSeeds.get(uid);
+            }
+
+            @Override
+            public void save(String uid, String serialized) {
+                fakeSeeds.put(uid, serialized);
+            }
+
+            @Override
+            public void remove(String uid) {
+                fakeSeeds.remove(uid);
+            }
+        });
+        try {
+            SecurityCryptoHelper.DeviceCredentials dev1 =
+                    SecurityCryptoHelper.enrollLocalSmartOtpDevice(null, "uid-smart-1");
+            assertTrue(SecurityCryptoHelper.isSmartOtpBoundToThisDevice(null, "uid-smart-1", dev1.getDeviceId()));
+            assertFalse(SecurityCryptoHelper.isSmartOtpBoundToThisDevice(null, "uid-smart-1", "DEV-OTHERDEVICE"));
+
+            long epoch = 1_700_000_100L;
+            SecurityCryptoHelper.SmartOtpToken token = SecurityCryptoHelper.generateDynamicSmartOtp(
+                    "uid-smart-1", dev1.getSecretHex(), "258046", 2_500_000.0, "1012345678", epoch
+            );
+            assertEquals(6, token.getCode().length());
+            assertNotEquals("258046", token.getCode());
+            assertTrue(token.getRemainingSeconds() >= 1 && token.getRemainingSeconds() <= 30);
+
+            assertTrue(SecurityCryptoHelper.verifyDynamicSmartOtp(
+                    "uid-smart-1", dev1.getSecretHex(), "258046", 2_500_000.0, "1012345678", token.getCode(), epoch
+            ));
+            // Window rollover tolerance (previous 30s slice accepted)
+            assertTrue(SecurityCryptoHelper.verifyDynamicSmartOtp(
+                    "uid-smart-1", dev1.getSecretHex(), "258046", 2_500_000.0, "1012345678", token.getCode(), epoch + 30L
+            ));
+            // Expired after 2 steps
+            assertFalse(SecurityCryptoHelper.verifyDynamicSmartOtp(
+                    "uid-smart-1", dev1.getSecretHex(), "258046", 2_500_000.0, "1012345678", token.getCode(), epoch + 70L
+            ));
+            // Transaction-bound & PIN-bound & Device-bound checks
+            assertFalse(SecurityCryptoHelper.verifyDynamicSmartOtp(
+                    "uid-smart-1", dev1.getSecretHex(), "258046", 9_900_000.0, "1012345678", token.getCode(), epoch
+            ));
+            assertFalse(SecurityCryptoHelper.verifyDynamicSmartOtp(
+                    "uid-smart-1", dev1.getSecretHex(), "739152", 2_500_000.0, "1012345678", token.getCode(), epoch
+            ));
+            assertFalse(SecurityCryptoHelper.verifyDynamicSmartOtp(
+                    "uid-smart-1", "0000", "258046", 2_500_000.0, "1012345678", token.getCode(), epoch
+            ));
+        } finally {
+            SecurityCryptoHelper.setDeviceSeedStoreForTest(null);
+        }
+    }
+
+    @Test
+    public void officerAccountOpeningDuplicateCheckAndSavingInterestCooldownWorkAccurately() {
+        long nowMs = 1_700_000_000_000L;
+        long oneDayMs = 86_400_000L;
+
+        Account saving = new Account();
+        saving.setType(AccountType.SAVING.name());
+        saving.setActive(true);
+        saving.setBalance(50_000_000.0);
+        saving.setInterestRate(6.5);
+        assertNull(TransactionAnalyticsHelper.validateSavingInterestCredit(saving, nowMs));
+
+        saving.setLastInterestCreditedAt(new Timestamp(new Date(nowMs - 5L * oneDayMs)));
+        assertNotNull(TransactionAnalyticsHelper.validateSavingInterestCredit(saving, nowMs));
+
+        saving.setLastInterestCreditedAt(new Timestamp(new Date(nowMs - 29L * oneDayMs)));
+        assertNull(TransactionAnalyticsHelper.validateSavingInterestCredit(saving, nowMs));
+
+        User u1 = new User();
+        u1.setUid("u1");
+        u1.setFullName("Nguyen Van A");
+        u1.setNationalId("079200000111");
+        u1.setPhoneNumber("0901111222");
+        u1.setActive(true);
+
+        User u2SameId = new User();
+        u2SameId.setUid("u2");
+        u2SameId.setFullName("Tran Van B");
+        u2SameId.setNationalId("079200000111");
+        u2SameId.setPhoneNumber("0903333444");
+        assertNotNull(TransactionAnalyticsHelper.validateDuplicateCustomerIdentity(
+                Collections.singletonList(u1), u2SameId
+        ));
+
+        u2SameId.setNationalId("079200000222");
+        u2SameId.setPhoneNumber("0901111222");
+        assertNotNull(TransactionAnalyticsHelper.validateDuplicateCustomerIdentity(
+                Collections.singletonList(u1), u2SameId
+        ));
+
+        u2SameId.setPhoneNumber("0903333444");
+        assertNull(TransactionAnalyticsHelper.validateDuplicateCustomerIdentity(
+                Collections.singletonList(u1), u2SameId
+        ));
+
+        User lockedUser = new User(u1);
+        lockedUser.setActive(false);
+        assertNotNull(TransactionAnalyticsHelper.validateAccountOpeningRequest(
+                lockedUser, AccountType.CHECKING, 1_000_000.0, 0.0, null, ""
+        ));
+
+        User noIdUser = new User(u1);
+        noIdUser.setNationalId("");
+        assertNotNull(TransactionAnalyticsHelper.validateAccountOpeningRequest(
+                noIdUser, AccountType.CHECKING, 1_000_000.0, 0.0, null, ""
+        ));
+
+        // Mortgage disbursement must go to Checking or be 0, and cannot exceed loanAmount
+        assertNotNull(TransactionAnalyticsHelper.validateAccountOpeningRequest(
+                u1, AccountType.MORTGAGE, 100_000_000.0, 200_000_000.0, 8.5, ""
+        ));
+        assertNotNull(TransactionAnalyticsHelper.validateAccountOpeningRequest(
+                u1, AccountType.MORTGAGE, 250_000_000.0, 200_000_000.0, 8.5, "checking-1"
+        ));
+        assertNull(TransactionAnalyticsHelper.validateAccountOpeningRequest(
+                u1, AccountType.MORTGAGE, 200_000_000.0, 200_000_000.0, 8.5, "checking-1"
+        ));
+        assertNull(TransactionAnalyticsHelper.validateAccountOpeningRequest(
+                u1, AccountType.MORTGAGE, 0.0, 200_000_000.0, 8.5, ""
+        ));
     }
 }

@@ -345,12 +345,13 @@ fun HomeScreen(
                     ) {
                         QuickActionsRow(
                             onTransfer = {
-                                val first = accounts.firstOrNull { it.toAccountType() == AccountType.CHECKING }
-                                    ?: accounts.firstOrNull()
-                                if (first != null) {
-                                    onNavigateToTransfer(first.accountId)
-                                } else {
-                                    scope.launch {
+                                val checkingAcc = accounts.firstOrNull { it.toAccountType() == AccountType.CHECKING }
+                                when {
+                                    checkingAcc != null -> onNavigateToTransfer(checkingAcc.accountId)
+                                    accounts.isNotEmpty() -> scope.launch {
+                                        snackbarHostState.showSnackbar("Chức năng chuyển khoản chỉ áp dụng cho Tài khoản Thanh toán (Checking).")
+                                    }
+                                    else -> scope.launch {
                                         snackbarHostState.showSnackbar("Bạn chưa có tài khoản ngân hàng. Vui lòng liên hệ Nhân viên ngân hàng tại chi nhánh để mở tài khoản.")
                                     }
                                 }

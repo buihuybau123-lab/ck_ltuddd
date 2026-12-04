@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -55,7 +56,8 @@ data class CreateAccountRequest(
     val initialBalance: Double,
     val interestRate: Double,
     val termMonths: Int,
-    val loanAmount: Double
+    val loanAmount: Double,
+    val disbursementTargetCheckingId: String = ""
 )
 
 /**
@@ -84,6 +86,7 @@ fun OfficerCustomerVerifyDialog(
     val dialogSessionKey = remember(customer.uid, actionTitle) { "officer_${UUID.randomUUID()}" }
 
     var otpInput by remember { mutableStateOf("") }
+    var wrongAttempts by remember { mutableIntStateOf(0) }
     var otpVerified by remember { mutableStateOf(false) }
     var showFaceVerify by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -172,15 +175,14 @@ fun OfficerCustomerVerifyDialog(
                                     deliveryNotice = null
                                     val code = generateOtp()
                                     activeOtp = code
+                                    wrongAttempts = 0
                                     otpExpiresAt = now + OtpDeliveryService.OTP_COOLDOWN_MS
                                     secondsLeft = 60
                                     scope.launch {
                                         val res = OtpDeliveryHelper.deliverOtp(
-                                            context = context,
                                             email = customer.email,
                                             otpCode = code,
-                                            amountText = "$actionTitle ($actionDetail)",
-                                            allowDeviceNotification = false
+                                            amountText = "$actionTitle ($actionDetail)"
                                         )
                                         isSendingOtp = false
                                         if (res.isDelivered) {
@@ -228,8 +230,22 @@ fun OfficerCustomerVerifyDialog(
                                 onClick = {
                                     when {
                                         activeOtp.isEmpty() -> errorMsg = "Vui lòng bấm gửi mã OTP tới khách hàng trước"
+                                        wrongAttempts >= OtpDeliveryService.MAX_OTP_WRONG_ATTEMPTS ->
+                                            errorMsg = "Đã nhập sai OTP quá ${OtpDeliveryService.MAX_OTP_WRONG_ATTEMPTS} lần! Vui lòng gửi lại mã mới."
                                         System.currentTimeMillis() > otpExpiresAt -> errorMsg = "Mã OTP đã hết hạn (60s), vui lòng gửi lại"
-                                        otpInput != activeOtp -> errorMsg = "Mã OTP không đúng"
+                                        otpInput != activeOtp -> {
+                                            wrongAttempts += 1
+                                            val remaining = OtpDeliveryService.MAX_OTP_WRONG_ATTEMPTS - wrongAttempts
+                                            if (remaining <= 0) {
+                                                activeOtp = ""
+                                                otpExpiresAt = 0L
+                                                secondsLeft = 0
+                                                otpInput = ""
+                                                errorMsg = "Đã nhập sai OTP quá ${OtpDeliveryService.MAX_OTP_WRONG_ATTEMPTS} lần! Mã OTP đã bị hủy, vui lòng gửi lại mã mới."
+                                            } else {
+                                                errorMsg = "Mã OTP không đúng (Còn $remaining lần thử)"
+                                            }
+                                        }
                                         else -> {
                                             otpVerified = true
                                             errorMsg = null
@@ -314,6 +330,7 @@ fun OfficerCustomerVerifyDialog(
 @Composable
 fun CreateAccountForCustomerDialog(
     customer: User,
+    customerCheckingAccounts: List<Account>,
     onDismiss: () -> Unit,
     onCreate: (CreateAccountRequest) -> Unit
 ) {
@@ -323,6 +340,9 @@ fun CreateAccountForCustomerDialog(
     var savingTerm by remember { mutableIntStateOf(12) }
     var mortgageTerm by remember { mutableIntStateOf(120) }
     var loanAmountText by remember { mutableStateOf("200000000") }
+    var selectedDisburseCheckingId by remember(customerCheckingAccounts) {
+        mutableStateOf(customerCheckingAccounts.firstOrNull()?.accountId ?: "")
+    }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val parsedBalance = initialBalanceText.toDoubleOrNull() ?: 0.0
@@ -467,11 +487,44 @@ fun CreateAccountForCustomerDialog(
                         OutlinedTextField(
                             value = initialBalanceText,
                             onValueChange = { initialBalanceText = it.filter { c -> c.isDigit() }; errorMsg = null },
-                            label = { Text("Số dư giải ngân sẵn trên TK (₫)") },
+                            label = { Text("Giải ngân vào TK Thanh toán (₫)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                             singleLine = true
                         )
+                        if (parsedBalance > 0.0) {
+                            Text("Giải ngân: ${parsedBalance.toVndWords()}", fontSize = 11.sp, color = BankBlue)
+                            if (customerCheckingAccounts.isEmpty()) {
+                                Text(
+                                    "Khách hàng chưa có TK Thanh toán (Checking) đang hoạt động. Mở TK Checking trước hoặc nhập 0 ₫ nếu giải ngân tiền mặt tại quầy.",
+                                    fontSize = 11.sp, color = BankRed
+                                )
+                            } else {
+                                Text("Chọn TK Checking nhận tiền giải ngân:", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                customerCheckingAccounts.forEach { ch ->
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clickable { selectedDisburseCheckingId = ch.accountId; errorMsg = null }
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = selectedDisburseCheckingId == ch.accountId,
+                                            onClick = { selectedDisburseCheckingId = ch.accountId; errorMsg = null }
+                                        )
+                                        Text(
+                                            "${ch.accountNumber} (${ch.balance.toVnd()})",
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                "Tài khoản vay luôn ghi nợ gốc (${parsedLoan.toVnd()}) với số dư TK = 0 ₫.",
+                                fontSize = 11.sp, color = BankTextMuted
+                            )
+                        }
                         if (parsedLoan > 0 && parsedRate != null && parsedRate > 0) {
                             val estMonthly = TransactionAnalyticsHelper.calculateMortgageMonthlyPayment(
                                 parsedLoan, parsedRate, mortgageTerm
@@ -494,17 +547,17 @@ fun CreateAccountForCustomerDialog(
         },
         confirmButton = {
             Button(onClick = {
-                val validationError = when (selectedType) {
-                    AccountType.CHECKING -> if (parsedBalance < 0) "Số dư ban đầu không hợp lệ" else null
-                    AccountType.SAVING -> when {
-                        parsedBalance < 100_000.0 -> "TK Tiết kiệm cần gửi tối thiểu 100.000 ₫"
-                        else -> TransactionAnalyticsHelper.validateInterestRate(parsedRate)
-                    }
-                    AccountType.MORTGAGE -> when {
-                        parsedLoan < 1_000_000.0 -> "Số tiền vay tối thiểu 1.000.000 ₫"
-                        else -> TransactionAnalyticsHelper.validateInterestRate(parsedRate)
-                    }
-                }
+                val targetCheckingId = if (selectedType == AccountType.MORTGAGE && parsedBalance > 0.0) {
+                    selectedDisburseCheckingId
+                } else ""
+                val validationError = TransactionAnalyticsHelper.validateAccountOpeningRequest(
+                    customer,
+                    selectedType,
+                    parsedBalance,
+                    if (selectedType == AccountType.MORTGAGE) parsedLoan else 0.0,
+                    if (selectedType == AccountType.CHECKING) null else parsedRate,
+                    targetCheckingId
+                )
                 if (validationError != null) {
                     errorMsg = validationError
                     return@Button
@@ -520,7 +573,8 @@ fun CreateAccountForCustomerDialog(
                             AccountType.SAVING -> savingTerm
                             AccountType.MORTGAGE -> mortgageTerm
                         },
-                        loanAmount = if (selectedType == AccountType.MORTGAGE) parsedLoan else 0.0
+                        loanAmount = if (selectedType == AccountType.MORTGAGE) parsedLoan else 0.0,
+                        disbursementTargetCheckingId = targetCheckingId
                     )
                 )
             }) { Text("Tiếp tục xác thực KH") }
@@ -532,6 +586,7 @@ fun CreateAccountForCustomerDialog(
 @Composable
 fun EditCustomerDialog(
     customer: User,
+    allCustomers: List<User>,
     onDismiss: () -> Unit,
     onRequestEkycSupport: () -> Unit,
     onSave: (User) -> Unit
@@ -545,6 +600,8 @@ fun EditCustomerDialog(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val hasBiometric = customer.faceVector.isNotEmpty() || customer.faceImageUrl.isNotBlank()
+    val legalIdentityChanged = name.trim() != customer.fullName.trim() ||
+        nationalId.trim() != customer.nationalId.trim()
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -612,9 +669,16 @@ fun EditCustomerDialog(
                             )
                         }
                         if (customer.isEkycVerified) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = keepEkyc, onCheckedChange = { keepEkyc = it })
-                                Text("Giữ trạng thái đã xác thực eKYC", fontSize = 12.sp)
+                            if (legalIdentityChanged) {
+                                Text(
+                                    "Thay đổi Họ tên hoặc số CCCD sẽ hủy trạng thái eKYC hiện tại — khách cần quét lại khuôn mặt.",
+                                    fontSize = 11.sp, color = BankRed, fontWeight = FontWeight.Medium
+                                )
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = keepEkyc, onCheckedChange = { keepEkyc = it })
+                                    Text("Giữ trạng thái đã xác thực eKYC", fontSize = 12.sp)
+                                }
                             }
                         }
                     }
@@ -636,7 +700,12 @@ fun EditCustomerDialog(
                     this.nationalId = nationalId.trim()
                     dateOfBirth = dob.trim()
                     this.address = address.trim()
-                    isEkycVerified = if (customer.isEkycVerified) keepEkyc else false
+                    isEkycVerified = if (customer.isEkycVerified && !legalIdentityChanged) keepEkyc else false
+                }
+                val dupErr = TransactionAnalyticsHelper.validateDuplicateCustomerIdentity(allCustomers, updated)
+                if (dupErr != null) {
+                    errorMsg = dupErr
+                    return@Button
                 }
                 onSave(updated)
             }) { Text("Tiếp tục xác thực KH") }
@@ -793,6 +862,12 @@ fun CounterTransactionDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Số dư hiện tại: ${account.balance.toVnd()}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                if (account.toAccountType() == AccountType.SAVING && !isDeposit) {
+                    Text(
+                        "Lưu ý: Rút trước hạn từ sổ Tiết kiệm áp dụng lãi suất không kỳ hạn ${TransactionAnalyticsHelper.DEMAND_SAVING_EARLY_ANNUAL_RATE}%/năm.",
+                        fontSize = 11.sp, color = Color(0xFFB45309)
+                    )
+                }
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it.filter { c -> c.isDigit() }; errorMsg = null },
@@ -884,7 +959,8 @@ fun CustomerAccountsSheetDialog(
     customerAccounts: List<Account>,
     onDismiss: () -> Unit,
     onOpenNewAccount: () -> Unit,
-    onSupportEkyc: () -> Unit
+    onSupportEkyc: () -> Unit,
+    onToggleLock: () -> Unit
 ) {
     val avatarBmp = remember(customer.faceImageUrl) {
         FaceVectorHelper.decodeDataUriBitmap(customer.faceImageUrl)
@@ -928,6 +1004,24 @@ fun CustomerAccountsSheetDialog(
                 if (customer.nationalId.isNotBlank()) {
                     Text("CCCD: ${customer.nationalId}", fontSize = 12.sp, color = BankTextMuted)
                 }
+                OutlinedButton(
+                    onClick = onToggleLock,
+                    border = BorderStroke(1.dp, if (customer.isActive) BankRed else BankGreen),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        if (customer.isActive) Icons.Default.Lock else Icons.Default.LockOpen,
+                        null,
+                        tint = if (customer.isActive) BankRed else BankGreen,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (customer.isActive) "Khóa tài khoản đăng nhập KH" else "Mở khóa tài khoản KH",
+                        fontSize = 12.sp,
+                        color = if (customer.isActive) BankRed else BankGreen
+                    )
+                }
                 Text("Danh sách tài khoản (${customerAccounts.size}):", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 if (customerAccounts.isEmpty()) {
                     Text("Khách hàng chưa có tài khoản nào.", fontSize = 12.sp, color = BankTextMuted)
@@ -945,10 +1039,10 @@ fun CustomerAccountsSheetDialog(
                                             AccountType.CHECKING -> "Thanh toán"
                                             AccountType.SAVING -> "Tiết kiệm (${acc.interestRate}%)"
                                             AccountType.MORTGAGE -> "Vay (${acc.loanInterestRate}%)"
-                                        },
+                                        } + if (!acc.isActive) " • ĐÃ ĐÓNG" else "",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
-                                        color = BankBlue
+                                        color = if (acc.isActive) BankBlue else BankRed
                                     )
                                     Text(acc.balance.toVnd(), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                 }
@@ -971,13 +1065,65 @@ fun CustomerAccountsSheetDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onOpenNewAccount) { Text("Mở thêm TK") }
+            Button(
+                onClick = onOpenNewAccount,
+                enabled = customer.isActive
+            ) { Text("Mở thêm TK") }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = onSupportEkyc) { Text("eKYC") }
+                TextButton(
+                    onClick = onSupportEkyc,
+                    enabled = customer.isActive
+                ) { Text("eKYC") }
                 TextButton(onClick = onDismiss) { Text("Đóng") }
             }
         }
+    )
+}
+
+@Composable
+fun CreditSavingInterestDialog(
+    account: Account,
+    ownerName: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val bd = TransactionAnalyticsHelper.calculateSavingInterest(
+        account.balance,
+        account.interestRate,
+        if (account.savingTermMonths > 0) account.savingTermMonths else 12
+    )
+    val periodErr = TransactionAnalyticsHelper.validateSavingInterestCredit(account, System.currentTimeMillis())
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Chi trả lãi tiết kiệm (1 tháng)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Khách hàng: $ownerName", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Text("STK Tiết kiệm: ${account.accountNumber}", fontSize = 12.sp, color = BankTextMuted)
+                HorizontalDivider()
+                Text("Số dư gốc hiện tại: ${account.balance.toVnd()}", fontSize = 12.sp)
+                Text("Lãi suất áp dụng: ${account.interestRate}%/năm", fontSize = 12.sp)
+                Text(
+                    "Tiền lãi kỳ 1 tháng được cộng: +${bd.monthlyInterest.toVnd()}",
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold, color = BankGreen
+                )
+                Text(
+                    "Số dư mới dự kiến: ${(account.balance + bd.monthlyInterest).toVnd()}",
+                    fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = BankBlueDark
+                )
+                if (periodErr != null) {
+                    Text(periodErr, fontSize = 12.sp, color = BankRed, fontWeight = FontWeight.Medium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                enabled = periodErr == null && bd.monthlyInterest > 0.0
+            ) { Text("Chốt & Cộng lãi") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
     )
 }

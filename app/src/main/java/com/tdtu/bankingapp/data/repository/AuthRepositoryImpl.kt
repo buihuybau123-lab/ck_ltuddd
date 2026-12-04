@@ -182,11 +182,64 @@ class AuthRepositoryImpl @Inject constructor(
 
     override suspend fun saveSecuritySetup(
         uid: String,
-        smartOtpPinHash: String
+        smartOtpPinHash: String,
+        smartOtpDeviceId: String
     ): Result<Unit> {
         return try {
             usersCollection.document(uid)
-                .set(mapOf("smartOtpPinHash" to smartOtpPinHash), SetOptions.merge())
+                .set(
+                    mapOf(
+                        "smartOtpPinHash" to smartOtpPinHash,
+                        "smartOtpDeviceId" to smartOtpDeviceId,
+                        "smartOtpFailedAttempts" to 0,
+                        "smartOtpLocked" to false
+                    ),
+                    SetOptions.merge()
+                )
+                .await()
+            Result.Success(Unit)
+        } catch (e: Exception) {
+            Result.Error(e)
+        }
+    }
+
+    override suspend fun recordSmartOtpPinFailure(
+        uid: String,
+        maxAttempts: Int
+    ): Result<Pair<Int, Boolean>> {
+        return try {
+            val docRef = usersCollection.document(uid)
+            val outcome = firestore.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                val current = (snap.getLong("smartOtpFailedAttempts") ?: 0L).toInt()
+                val next = current + 1
+                val locked = next >= maxAttempts
+                tx.set(
+                    docRef,
+                    mapOf(
+                        "smartOtpFailedAttempts" to next,
+                        "smartOtpLocked" to locked
+                    ),
+                    SetOptions.merge()
+                )
+                next to locked
+            }.await()
+            Result.Success(outcome)
+        } catch (e: Exception) {
+            Result.Error(e)
+        }
+    }
+
+    override suspend fun resetSmartOtpPinFailures(uid: String): Result<Unit> {
+        return try {
+            usersCollection.document(uid)
+                .set(
+                    mapOf(
+                        "smartOtpFailedAttempts" to 0,
+                        "smartOtpLocked" to false
+                    ),
+                    SetOptions.merge()
+                )
                 .await()
             Result.Success(Unit)
         } catch (e: Exception) {
@@ -241,6 +294,30 @@ class AuthRepositoryImpl @Inject constructor(
             Result.Success(Unit)
         } catch (e: Exception) {
             Result.Error(Exception("Mật khẩu không đúng hoặc không thể xác thực: ${e.message}"))
+        }
+    }
+
+    override suspend fun sendPasswordResetEmail(email: String): Result<Unit> {
+        return try {
+            val clean = email.trim()
+            if (clean.isEmpty() || !clean.contains("@")) {
+                return Result.Error(Exception("Vui lòng nhập địa chỉ email hợp lệ"))
+            }
+            auth.sendPasswordResetEmail(clean).await()
+            Result.Success(Unit)
+        } catch (e: Exception) {
+            Result.Error(Exception("Không gửi được email đặt lại mật khẩu: ${e.message}", e))
+        }
+    }
+
+    override suspend fun setCustomerActiveStatus(uid: String, active: Boolean): Result<Unit> {
+        return try {
+            usersCollection.document(uid)
+                .set(mapOf("active" to active), SetOptions.merge())
+                .await()
+            Result.Success(Unit)
+        } catch (e: Exception) {
+            Result.Error(e)
         }
     }
 

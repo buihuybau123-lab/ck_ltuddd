@@ -4,10 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
 import com.tdtu.bankingapp.data.model.Account
+import com.tdtu.bankingapp.data.model.AccountType
 import com.tdtu.bankingapp.data.model.Transaction
 import com.tdtu.bankingapp.domain.repository.AccountRepository
 import com.tdtu.bankingapp.util.PendingAction
 import com.tdtu.bankingapp.util.PendingTransactionHolder
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper
+import com.tdtu.bankingapp.util.toVnd
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -48,6 +51,15 @@ class AccountViewModel @Inject constructor(
                         isLoading = false,
                         error = "Không tìm thấy thông tin tài khoản"
                     )
+                }
+            }
+        }
+        val uid = auth.currentUser?.uid
+        if (!uid.isNullOrBlank()) {
+            viewModelScope.launch {
+                accountRepository.getAccountsByUserFlow(uid).collect { list ->
+                    _userAccounts.value = list
+                    _uiState.value = _uiState.value.copy(userAccounts = list)
                 }
             }
         }
@@ -139,18 +151,88 @@ class AccountViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(selectedAccountScopeId = scopeId)
     }
 
-    fun queueDeposit(accountId: String, amount: Double, gateway: String) {
+    fun queueDeposit(accountId: String, amount: Double, gateway: String): Boolean {
+        val account = _uiState.value.account
+        val amountErr = TransactionAnalyticsHelper.validateTransactionAmount(amount)
+        if (amountErr != null) {
+            _uiState.value = _uiState.value.copy(error = amountErr)
+            return false
+        }
+        val permErr = TransactionAnalyticsHelper.validateAccountTypePermission(account, "DEPOSIT")
+        if (permErr != null) {
+            _uiState.value = _uiState.value.copy(error = permErr)
+            return false
+        }
+        _uiState.value = _uiState.value.copy(error = null)
         pendingHolder.set(PendingAction.Deposit(accountId, amount, gateway))
+        return true
     }
 
     fun queueWithdraw(accountId: String, amount: Double): Boolean {
-        val current = _uiState.value.account?.balance ?: 0.0
+        val account = _uiState.value.account
+        val amountErr = TransactionAnalyticsHelper.validateTransactionAmount(amount)
+        if (amountErr != null) {
+            _uiState.value = _uiState.value.copy(error = amountErr)
+            return false
+        }
+        val permErr = TransactionAnalyticsHelper.validateAccountTypePermission(account, "WITHDRAW")
+        if (permErr != null) {
+            _uiState.value = _uiState.value.copy(error = permErr)
+            return false
+        }
+        val current = account?.balance ?: 0.0
         if (current < amount) {
             _uiState.value = _uiState.value.copy(error = "Số dư không đủ để rút")
             return false
         }
+        _uiState.value = _uiState.value.copy(error = null)
         pendingHolder.set(PendingAction.Withdraw(accountId, amount))
         return true
+    }
+
+    fun queueMortgagePayment(
+        mortgageAccount: Account,
+        sourceCheckingId: String,
+        fullPayoff: Boolean
+    ): Pair<Double, String>? {
+        val checking = _uiState.value.userAccounts.firstOrNull {
+            it.accountId == sourceCheckingId && it.toAccountType() == AccountType.CHECKING && it.isActive
+        }
+        if (checking == null) {
+            _uiState.value = _uiState.value.copy(
+                error = "Vui lòng chọn Tài khoản Thanh toán (Checking) hợp lệ để trích tiền trả nợ."
+            )
+            return null
+        }
+        val breakdown = TransactionAnalyticsHelper.calculateMortgageInstallmentBreakdown(mortgageAccount)
+        val payable = if (fullPayoff) breakdown.payoffTotal else breakdown.totalThisPeriod
+        if (payable <= 0.0) {
+            _uiState.value = _uiState.value.copy(error = "Khoản vay này đã tất toán toàn bộ dư nợ gốc.")
+            return null
+        }
+        if (checking.balance < payable) {
+            _uiState.value = _uiState.value.copy(
+                error = "Số dư TK Thanh toán (${checking.accountNumber}) không đủ ${payable.toVnd()}."
+            )
+            return null
+        }
+        val desc = if (fullPayoff) {
+            "Tất toán toàn bộ khoản vay ${mortgageAccount.accountNumber}"
+        } else {
+            "Thanh toán kỳ trả góp vay ${mortgageAccount.accountNumber}"
+        }
+        _uiState.value = _uiState.value.copy(error = null)
+        pendingHolder.set(
+            PendingAction.PayMortgage(
+                mortgageAccount.accountId,
+                mortgageAccount.accountNumber,
+                sourceCheckingId,
+                fullPayoff,
+                payable,
+                desc
+            )
+        )
+        return payable to desc
     }
 
     fun clearMessages() {

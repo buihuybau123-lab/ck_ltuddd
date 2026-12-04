@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.tdtu.bankingapp.data.model.*
 import com.tdtu.bankingapp.presentation.theme.*
+import com.tdtu.bankingapp.util.TransactionAnalyticsHelper
 import com.tdtu.bankingapp.util.maskAccountNumber
 import com.tdtu.bankingapp.util.toVnd
 import com.tdtu.bankingapp.util.toVndWords
@@ -41,6 +42,7 @@ fun AccountDetailScreen(
     val uiState by viewModel.uiState.collectAsState()
     var showDepositDialog by remember { mutableStateOf(false) }
     var showWithdrawDialog by remember { mutableStateOf(false) }
+    var showMortgagePayDialog by remember { mutableStateOf<Boolean?>(null) } // false = 1 ky, true = tat toan
     var isBiWeeklyMortgage by remember { mutableStateOf(false) }
 
     LaunchedEffect(accountId) { viewModel.loadAccount(accountId) }
@@ -142,16 +144,71 @@ fun AccountDetailScreen(
             }
 
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ActionButton("Nạp tiền", Icons.Default.Add, BankGreen,
-                        Modifier.weight(1f)) { showDepositDialog = true }
-                    ActionButton("Rút tiền", Icons.Default.Remove, BankRed,
-                        Modifier.weight(1f)) { showWithdrawDialog = true }
-                    ActionButton("Chuyển khoản", Icons.Default.SwapHoriz, BankBlue,
-                        Modifier.weight(1f)) { onNavigateToTransfer() }
+                when (account.toAccountType()) {
+                    AccountType.CHECKING -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ActionButton("Nạp tiền", Icons.Default.Add, BankGreen,
+                                Modifier.weight(1f)) { showDepositDialog = true }
+                            ActionButton("Rút tiền", Icons.Default.Remove, BankRed,
+                                Modifier.weight(1f)) { showWithdrawDialog = true }
+                            ActionButton("Chuyển khoản", Icons.Default.SwapHoriz, BankBlue,
+                                Modifier.weight(1f)) { onNavigateToTransfer() }
+                        }
+                    }
+                    AccountType.SAVING -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ActionButton("Nạp thêm", Icons.Default.Add, BankGreen,
+                                    Modifier.weight(1f)) { showDepositDialog = true }
+                                ActionButton("Rút tiền", Icons.Default.Remove, BankRed,
+                                    Modifier.weight(1f)) { showWithdrawDialog = true }
+                            }
+                            SavingInterestCard(account = account)
+                        }
+                    }
+                    AccountType.MORTGAGE -> {
+                        val hasBalance = account.loanAmount > 0.0
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ActionButton(
+                                    label = "Thanh toán 1 kỳ",
+                                    icon = Icons.Default.Payments,
+                                    color = if (hasBalance && account.remainingMonths > 0) BankGreen else Color.Gray,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (hasBalance && account.remainingMonths > 0) {
+                                        showMortgagePayDialog = false
+                                    }
+                                }
+                                ActionButton(
+                                    label = "Tất toán hết",
+                                    icon = Icons.Default.CheckCircle,
+                                    color = if (hasBalance) BankBlue else Color.Gray,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (hasBalance) {
+                                        showMortgagePayDialog = true
+                                    }
+                                }
+                            }
+                            MortgageBreakdownCard(account = account, isBiWeekly = isBiWeeklyMortgage)
+                        }
+                    }
                 }
             }
 
@@ -199,8 +256,9 @@ fun AccountDetailScreen(
         DepositGatewayDialog(
             onConfirm = { amount, gateway ->
                 showDepositDialog = false
-                viewModel.queueDeposit(accountId, amount, gateway)
-                onNavigateToOtp(amount, "Nạp tiền ($gateway)")
+                if (viewModel.queueDeposit(accountId, amount, gateway)) {
+                    onNavigateToOtp(amount, "Nạp tiền ($gateway)")
+                }
             },
             onDismiss = { showDepositDialog = false }
         )
@@ -217,6 +275,206 @@ fun AccountDetailScreen(
             onDismiss = { showWithdrawDialog = false }
         )
     }
+
+    showMortgagePayDialog?.let { fullPayoff ->
+        val mortgageAcc = uiState.account
+        if (mortgageAcc != null) {
+            val checkingAccounts = uiState.userAccounts.filter {
+                it.toAccountType() == AccountType.CHECKING && it.isActive
+            }
+            MortgagePaymentDialog(
+                mortgageAccount = mortgageAcc,
+                checkingAccounts = checkingAccounts,
+                fullPayoff = fullPayoff,
+                onConfirm = { sourceCheckingId ->
+                    showMortgagePayDialog = null
+                    val queued = viewModel.queueMortgagePayment(mortgageAcc, sourceCheckingId, fullPayoff)
+                    if (queued != null) {
+                        onNavigateToOtp(queued.first, queued.second)
+                    }
+                },
+                onDismiss = { showMortgagePayDialog = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SavingInterestCard(account: Account) {
+    val defaultTerm = if (account.savingTermMonths > 0) account.savingTermMonths else 12
+    val actualBreakdown = TransactionAnalyticsHelper.calculateSavingInterest(
+        account.balance, account.interestRate, defaultTerm
+    )
+    var showSimulator by remember { mutableStateOf(false) }
+    var simAmountText by remember(account.balance) {
+        mutableStateOf(account.balance.toLong().coerceAtLeast(0L).toString())
+    }
+    var simTermMonths by remember(defaultTerm) { mutableStateOf(defaultTerm) }
+    val simPrincipal = simAmountText.toDoubleOrNull() ?: 0.0
+    val simBreakdown = TransactionAnalyticsHelper.calculateSavingInterest(
+        simPrincipal, account.interestRate, simTermMonths
+    )
+    val early30Days = TransactionAnalyticsHelper.calculateEarlyWithdrawalInterest(simPrincipal, 30)
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFECFDF5)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Text("Ước tính lãi tiết kiệm (${account.interestRate}%/năm)",
+                    fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF065F46))
+                TextButton(
+                    onClick = { showSimulator = !showSimulator },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(if (showSimulator) "Thu gọn" else "Tính thử lãi", fontSize = 11.sp)
+                }
+            }
+            DetailMoneyRow("Lãi nhận hàng tháng", actualBreakdown.monthlyInterest.toVnd(), BankGreen)
+            DetailMoneyRow("Tổng lãi kỳ hạn $defaultTerm tháng", actualBreakdown.termTotalInterest.toVnd(), BankGreen)
+            DetailMoneyRow("Tổng gốc + lãi đáo hạn", actualBreakdown.maturityTotal.toVnd(), Color(0xFF065F46))
+            Text(
+                "Rút trước hạn chỉ hưởng lãi không kỳ hạn ${TransactionAnalyticsHelper.DEMAND_SAVING_EARLY_ANNUAL_RATE}%/năm. Tài khoản tiết kiệm không chuyển khoản/trả hóa đơn trực tiếp.",
+                fontSize = 11.sp, color = Color(0xFF047857)
+            )
+            if (showSimulator) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                OutlinedTextField(
+                    value = simAmountText,
+                    onValueChange = { simAmountText = it.filter { c -> c.isDigit() } },
+                    label = { Text("Số tiền gửi dự kiến") },
+                    suffix = { Text("₫") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1, 3, 6, 12, 24).forEach { m ->
+                        FilterChip(
+                            selected = simTermMonths == m,
+                            onClick = { simTermMonths = m },
+                            label = { Text("${m}T", fontSize = 11.sp) }
+                        )
+                    }
+                }
+                DetailMoneyRow("Ước tính lãi $simTermMonths tháng", simBreakdown.termTotalInterest.toVnd(), BankGreen)
+                DetailMoneyRow("Đáo hạn dự kiến", simBreakdown.maturityTotal.toVnd(), BankBlueDark)
+                DetailMoneyRow("Nếu rút sớm sau 30 ngày (0.5%/năm)", early30Days.toVnd(), Color(0xFFB45309))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MortgageBreakdownCard(account: Account, isBiWeekly: Boolean) {
+    val bd = TransactionAnalyticsHelper.calculateMortgageInstallmentBreakdown(account)
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFF5F3FF)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "Phân bổ Gốc & Lãi kỳ này (${account.loanInterestRate}%/năm)",
+                fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF5B21B6)
+            )
+            DetailMoneyRow("Dư nợ gốc còn lại", bd.remainingPrincipal.toVnd(), Color(0xFF4C1D95))
+            DetailMoneyRow("Tiền gốc kỳ này", bd.principalThisPeriod.toVnd(), BankBlueDark)
+            DetailMoneyRow("Tiền lãi kỳ này", bd.interestThisPeriod.toVnd(), BankRed)
+            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+            DetailMoneyRow("Tổng phải trả tháng này", bd.totalThisPeriod.toVnd(), Color(0xFF5B21B6))
+            if (isBiWeekly) {
+                DetailMoneyRow("Mỗi 2 tuần (ước tính)", bd.biWeeklyAmount.toVnd(), BankBlue)
+            }
+            DetailMoneyRow("Tổng tất toán toàn bộ", bd.payoffTotal.toVnd(), BankGreen)
+            Text(
+                "Khoản vay thế chấp chỉ thanh toán từ Tài khoản Thanh toán (Checking) sau khi xác thực OTP/SmartOTP.",
+                fontSize = 11.sp, color = Color(0xFF6D28D9)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailMoneyRow(label: String, value: String, valueColor: Color) {
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(0.75f))
+        Text(value, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = valueColor)
+    }
+}
+
+@Composable
+private fun MortgagePaymentDialog(
+    mortgageAccount: Account,
+    checkingAccounts: List<Account>,
+    fullPayoff: Boolean,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val bd = TransactionAnalyticsHelper.calculateMortgageInstallmentBreakdown(mortgageAccount)
+    val payable = if (fullPayoff) bd.payoffTotal else bd.totalThisPeriod
+    var selectedCheckingId by remember(checkingAccounts) {
+        mutableStateOf(checkingAccounts.firstOrNull()?.accountId ?: "")
+    }
+    val selectedAcc = checkingAccounts.firstOrNull { it.accountId == selectedCheckingId }
+    val sufficientBalance = (selectedAcc?.balance ?: 0.0) >= payable && payable > 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (fullPayoff) "Tất toán toàn bộ khoản vay" else "Thanh toán 1 kỳ vay")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Hợp đồng vay: ${mortgageAccount.accountNumber}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                DetailMoneyRow("Gốc thanh toán", if (fullPayoff) bd.remainingPrincipal.toVnd() else bd.principalThisPeriod.toVnd(), BankBlueDark)
+                DetailMoneyRow("Lãi kỳ hiện tại", bd.interestThisPeriod.toVnd(), BankRed)
+                DetailMoneyRow("Tổng cần thanh toán", payable.toVnd(), BankGreen)
+                if (payable > 0.0) {
+                    Text("Bằng chữ: ${payable.toVndWords()}", fontSize = 11.sp, color = BankBlue)
+                }
+                HorizontalDivider()
+                Text("Chọn TK Thanh toán trích tiền:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                if (checkingAccounts.isEmpty()) {
+                    Text(
+                        "Bạn chưa có Tài khoản Thanh toán (Checking) đang hoạt động. Vui lòng liên hệ Nhân viên ngân hàng.",
+                        fontSize = 12.sp, color = BankRed
+                    )
+                } else {
+                    checkingAccounts.forEach { acc ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { selectedCheckingId = acc.accountId }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selectedCheckingId == acc.accountId,
+                                onClick = { selectedCheckingId = acc.accountId }
+                            )
+                            Column {
+                                Text("Checking • ${acc.accountNumber.maskAccountNumber()}",
+                                    fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Text("Số dư: ${acc.balance.toVnd()}",
+                                    fontSize = 11.sp,
+                                    color = if (acc.balance >= payable) BankGreen else BankRed)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { if (selectedCheckingId.isNotBlank() && sufficientBalance) onConfirm(selectedCheckingId) },
+                enabled = selectedCheckingId.isNotBlank() && sufficientBalance
+            ) {
+                Text("Tiếp tục OTP")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
+    )
 }
 
 @Composable

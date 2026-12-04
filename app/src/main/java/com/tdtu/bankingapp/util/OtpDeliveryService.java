@@ -1,16 +1,7 @@
 package com.tdtu.bankingapp.util;
 
-import android.Manifest;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.content.Context;
-import android.content.pm.PackageManager;
-import android.os.Build;
 import androidx.annotation.NonNull;
-import androidx.core.app.NotificationCompat;
-import androidx.core.app.NotificationManagerCompat;
-import androidx.core.content.ContextCompat;
+import androidx.annotation.Nullable;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -21,12 +12,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Pure Java out-of-band OTP delivery service (Email webhook + optional local Notification + anti-spam limiter).
+ * Pure Java out-of-band Email OTP delivery service + anti-spam limiter.
+ * Follows banking security rules: OTP is delivered only to the customer's registered external Email
+ * (never shown in local device notifications on the same banking app).
  */
 public final class OtpDeliveryService {
 
     public static final long OTP_COOLDOWN_MS = 60_000L;
-    private static final String CHANNEL_ID = "tdtu_banking_otp";
+    public static final int MAX_OTP_WRONG_ATTEMPTS = 5;
     private static final String EMAIL_WEBHOOK_URL =
             "https://script.google.com/macros/s/AKfycbylSrv1usIj79ViJ0hsLe2BxTfAWeUems-qovRmEJHM039ZlE6elDgflEmODG31_uI0uw/exec";
 
@@ -51,6 +44,20 @@ public final class OtpDeliveryService {
     }
 
     private OtpDeliveryService() {
+    }
+
+    public static boolean isValidEmailAddress(@Nullable String email) {
+        if (email == null) {
+            return false;
+        }
+        String clean = email.trim();
+        int at = clean.indexOf('@');
+        if (at <= 0 || at != clean.lastIndexOf('@') || at == clean.length() - 1) {
+            return false;
+        }
+        String domain = clean.substring(at + 1);
+        int dot = domain.indexOf('.');
+        return dot > 0 && dot < domain.length() - 1;
     }
 
     public static synchronized boolean tryAcquireSendSlot(
@@ -95,26 +102,21 @@ public final class OtpDeliveryService {
     }
 
     @NonNull
-    public static String deliverOtpBlocking(
-            @NonNull Context context,
+    public static OtpDeliveryResult deliverOtpBlocking(
             @NonNull String email,
             @NonNull String otpCode,
             @NonNull String amountText
     ) {
-        return deliverOtpBlocking(context, email, otpCode, amountText, true).getNotice();
-    }
-
-    @NonNull
-    public static OtpDeliveryResult deliverOtpBlocking(
-            @NonNull Context context,
-            @NonNull String email,
-            @NonNull String otpCode,
-            @NonNull String amountText,
-            boolean allowDeviceNotification
-    ) {
         String cleanEmail = email.trim();
+        if (!isValidEmailAddress(cleanEmail)) {
+            return new OtpDeliveryResult(
+                    false,
+                    "Email nhận OTP không hợp lệ. Vui lòng cập nhật Email hoặc dùng tab 'PIN SmartOTP'."
+            );
+        }
+
         boolean sentViaEmail = false;
-        if (!EMAIL_WEBHOOK_URL.trim().isEmpty() && !cleanEmail.isEmpty() && cleanEmail.contains("@")) {
+        if (!EMAIL_WEBHOOK_URL.trim().isEmpty()) {
             try {
                 JSONObject json = new JSONObject();
                 json.put("to", cleanEmail);
@@ -140,72 +142,17 @@ public final class OtpDeliveryService {
             }
         }
 
-        if (!allowDeviceNotification) {
-            if (sentViaEmail) {
-                return new OtpDeliveryResult(
-                        true,
-                        "Đã gửi mã OTP về Email khách hàng (" + cleanEmail + "). Yêu cầu khách kiểm tra hộp thư (không gửi về máy nhân viên)."
-                );
-            }
+        if (sentViaEmail) {
             return new OtpDeliveryResult(
-                    false,
-                    "Không gửi được OTP về Email " + (cleanEmail.isEmpty() ? "(trống)" : cleanEmail)
-                            + ". Vui lòng kiểm tra kết nối mạng hoặc email khách hàng."
+                    true,
+                    "Đã gửi mã OTP về Email " + cleanEmail + ". Vui lòng kiểm tra hộp thư (không hiển thị mã OTP lên thanh thông báo để đảm bảo an toàn 2FA)."
             );
         }
 
-        boolean notified = showOtpNotification(context, otpCode, amountText);
-        if (sentViaEmail) {
-            return new OtpDeliveryResult(true, "Đã gửi mã OTP về Email " + cleanEmail);
-        }
-        if (notified) {
-            return new OtpDeliveryResult(true, "Đã gửi mã OTP về Thanh thông báo thiết bị (kéo thanh trạng thái xuống để xem)");
-        }
-        return new OtpDeliveryResult(false, "Vui lòng cấp quyền Thông báo hoặc kiểm tra Email " + cleanEmail);
-    }
-
-    private static boolean showOtpNotification(
-            @NonNull Context context,
-            @NonNull String otpCode,
-            @NonNull String amountText
-    ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            int perm = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS);
-            if (perm != PackageManager.PERMISSION_GRANTED) {
-                return false;
-            }
-        }
-
-        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager == null) {
-            return false;
-        }
-        NotificationChannel channel = new NotificationChannel(
-                CHANNEL_ID,
-                "Mã xác thực OTP",
-                NotificationManager.IMPORTANCE_HIGH
+        return new OtpDeliveryResult(
+                false,
+                "Không gửi được OTP về Email " + cleanEmail
+                        + ". Vui lòng kiểm tra kết nối mạng hoặc chuyển sang dùng 'PIN SmartOTP'."
         );
-        channel.setDescription("Nhận mã OTP xác thực giao dịch ngân hàng");
-        channel.enableVibration(true);
-        manager.createNotificationChannel(channel);
-
-        Notification notification = new NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("TDTU Banking • Mã OTP: " + otpCode)
-                .setContentText("Xác thực giao dịch " + amountText + ". Mã có hiệu lực trong 60 giây.")
-                .setStyle(new NotificationCompat.BigTextStyle()
-                        .bigText("Mã OTP của bạn là: " + otpCode + "\nGiao dịch: " + amountText
-                                + "\nHiệu lực 60 giây. Không chia sẻ mã cho người khác."))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setDefaults(NotificationCompat.DEFAULT_ALL)
-                .setAutoCancel(true)
-                .build();
-
-        try {
-            NotificationManagerCompat.from(context).notify(9001, notification);
-            return true;
-        } catch (SecurityException e) {
-            return false;
-        }
     }
 }

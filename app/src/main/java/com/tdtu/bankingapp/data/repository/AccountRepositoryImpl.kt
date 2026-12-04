@@ -1,6 +1,7 @@
 package com.tdtu.bankingapp.data.repository
 
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.QuerySnapshot
 import com.tdtu.bankingapp.data.model.Account
@@ -11,15 +12,19 @@ import com.tdtu.bankingapp.data.model.Transaction
 import com.tdtu.bankingapp.data.model.TransactionStatus
 import com.tdtu.bankingapp.data.model.TransactionType
 import com.tdtu.bankingapp.domain.repository.AccountRepository
+import com.tdtu.bankingapp.util.BankingFormatters
+import com.tdtu.bankingapp.util.MockInterbankHelper
 import com.tdtu.bankingapp.util.Result
 import com.tdtu.bankingapp.util.TransactionAnalyticsHelper
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.util.Calendar
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.round
 
 @Singleton
 class AccountRepositoryImpl @Inject constructor(
@@ -34,6 +39,14 @@ class AccountRepositoryImpl @Inject constructor(
 
     private fun Account?.isUsableAccount(): Boolean =
         this != null && isActive && userId.isNotBlank() && accountNumber.isNotBlank()
+
+    private fun DocumentSnapshot.toVerifiedAccount(): Account? {
+        if (!exists()) return null
+        return toObject(Account::class.java)?.apply {
+            if (accountId.isBlank()) accountId = id
+            isActive = getBoolean("active") != false
+        }
+    }
 
     override suspend fun getAccountsByUser(userId: String): Result<List<Account>> {
         return try {
@@ -114,8 +127,13 @@ class AccountRepositoryImpl @Inject constructor(
     override suspend fun getAllAccounts(): Result<List<Account>> {
         return try {
             val snap = accountsCol.get().await()
-            val list = snap.toObjects(Account::class.java)
-                .filter { it.isActive && it.userId.isNotBlank() && it.accountNumber.isNotBlank() }
+            val list = snap.documents
+                .mapNotNull { it.toVerifiedAccount() }
+                .filter { it.userId.isNotBlank() && it.accountNumber.isNotBlank() }
+                .sortedWith(
+                    compareByDescending<Account> { it.isActive }
+                        .thenByDescending { it.resolveOpenedAtMillis() }
+                )
             Result.Success(list)
         } catch (e: Exception) { Result.Error(e) }
     }
@@ -203,17 +221,190 @@ class AccountRepositoryImpl @Inject constructor(
         } catch (e: Exception) { Result.Error(e) }
     }
 
+    override suspend fun creditSavingInterest(accountId: String, otp: String): Result<Double> {
+        return try {
+            var creditedAmount = 0.0
+            firestore.runTransaction { tx ->
+                val ref = accountsCol.document(accountId)
+                val snap = tx.get(ref)
+                val acc = snap.toVerifiedAccount()
+                val periodErr = TransactionAnalyticsHelper.validateSavingInterestCredit(
+                    acc,
+                    System.currentTimeMillis()
+                )
+                if (periodErr != null) {
+                    throw Exception(periodErr)
+                }
+                val nonNullAcc = acc!!
+                val breakdown = TransactionAnalyticsHelper.calculateSavingInterest(
+                    nonNullAcc.balance,
+                    nonNullAcc.interestRate,
+                    nonNullAcc.savingTermMonths.coerceAtLeast(1)
+                )
+                val interestAmt = round(breakdown.monthlyInterest)
+                if (interestAmt <= 0.0) {
+                    throw Exception("Số tiền lãi kỳ này chưa đạt tối thiểu 1 ₫")
+                }
+                creditedAmount = interestAmt
+                val txId = UUID.randomUUID().toString()
+                tx.update(
+                    ref,
+                    mapOf(
+                        "balance" to nonNullAcc.balance + interestAmt,
+                        "lastInterestCreditedAt" to Timestamp.now()
+                    )
+                )
+
+                val record = Transaction().apply {
+                    this.txId = txId
+                    fromAccountId = ""
+                    toAccountId = accountId
+                    toAccountNumber = nonNullAcc.accountNumber
+                    amount = interestAmt
+                    type = TransactionType.DEPOSIT.name
+                    status = TransactionStatus.SUCCESS.name
+                    description = "Trả lãi tiết kiệm định kỳ (${nonNullAcc.interestRate}%/năm)"
+                    this.otp = otp
+                    timestamp = Timestamp.now()
+                }
+                tx.set(transactionsCol.document(txId), record)
+            }.await()
+            Result.Success(creditedAmount)
+        } catch (e: Exception) {
+            Result.Error(e)
+        }
+    }
+
+    override suspend fun payMortgageInstallment(
+        mortgageAccountId: String,
+        sourceCheckingId: String,
+        fullPayoff: Boolean,
+        otp: String
+    ): Result<Transaction> {
+        return try {
+            val id = UUID.randomUUID().toString()
+            var committedTx: Transaction? = null
+            firestore.runTransaction { tx ->
+                val mortgageRef = accountsCol.document(mortgageAccountId)
+                val checkingRef = accountsCol.document(sourceCheckingId)
+                val mortgageSnap = tx.get(mortgageRef)
+                val checkingSnap = tx.get(checkingRef)
+
+                val mortgageAcc = mortgageSnap.toVerifiedAccount()
+                    ?: throw Exception("Không tìm thấy tài khoản vay thế chấp")
+                val checkingAcc = checkingSnap.toVerifiedAccount()
+                    ?: throw Exception("Không tìm thấy tài khoản thanh toán nguồn")
+
+                if (!mortgageAcc.isActive || mortgageAcc.toAccountType() != AccountType.MORTGAGE) {
+                    throw Exception("Tài khoản vay không hợp lệ hoặc đã đóng")
+                }
+                if (!checkingAcc.isActive || checkingAcc.toAccountType() != AccountType.CHECKING) {
+                    throw Exception("Chỉ được thanh toán khoản vay từ Tài khoản Thanh toán (Checking)")
+                }
+                if (checkingAcc.userId != mortgageAcc.userId) {
+                    throw Exception("Tài khoản thanh toán nguồn không thuộc cùng chủ sở hữu")
+                }
+                if (mortgageAcc.loanAmount <= 0.0 && mortgageAcc.remainingMonths <= 0) {
+                    throw Exception("Khoản vay đã được tất toán hoàn tất")
+                }
+
+                val breakdown = TransactionAnalyticsHelper.calculateMortgageInstallmentBreakdown(mortgageAcc)
+                val payAmount: Double
+                val newLoanAmount: Double
+                val newRemainingMonths: Int
+                val newMonthlyPayment: Double
+                val desc: String
+
+                if (fullPayoff) {
+                    payAmount = breakdown.payoffTotal
+                    newLoanAmount = 0.0
+                    newRemainingMonths = 0
+                    newMonthlyPayment = 0.0
+                    desc = "Tất toán khoản vay (${mortgageAcc.accountNumber}) • Gốc ${BankingFormatters.formatVnd(mortgageAcc.loanAmount)} + Lãi ${BankingFormatters.formatVnd(breakdown.interestThisPeriod)}"
+                } else {
+                    payAmount = breakdown.totalThisPeriod
+                    newLoanAmount = maxOf(0.0, round(mortgageAcc.loanAmount - breakdown.principalThisPeriod))
+                    newRemainingMonths = if (newLoanAmount <= 0.0) 0 else maxOf(0, mortgageAcc.remainingMonths - 1)
+                    newMonthlyPayment = if (newRemainingMonths <= 0) 0.0 else mortgageAcc.monthlyPayment
+                    desc = "Thanh toán kỳ trả góp vay (${mortgageAcc.accountNumber}) • Gốc ${BankingFormatters.formatVnd(breakdown.principalThisPeriod)} + Lãi ${BankingFormatters.formatVnd(breakdown.interestThisPeriod)}"
+                }
+
+                if (payAmount <= 0.0) {
+                    throw Exception("Không có dư nợ cần thanh toán")
+                }
+                if (checkingAcc.balance < payAmount) {
+                    throw Exception("Số dư Tài khoản Thanh toán không đủ (cần ${BankingFormatters.formatVnd(payAmount)})")
+                }
+
+                val record = Transaction().apply {
+                    txId = id
+                    fromAccountId = sourceCheckingId
+                    fromAccountNumber = checkingAcc.accountNumber
+                    toAccountId = mortgageAccountId
+                    toAccountNumber = mortgageAcc.accountNumber
+                    toBankName = MockInterbankHelper.INTERNAL_BANK_NAME
+                    amount = payAmount
+                    fee = 0.0
+                    type = TransactionType.BILL_PAYMENT.name
+                    status = TransactionStatus.SUCCESS.name
+                    description = desc
+                    this.otp = otp
+                    timestamp = Timestamp.now()
+                }
+                committedTx = record
+
+                tx.update(checkingRef, "balance", checkingAcc.balance - payAmount)
+                tx.update(
+                    mortgageRef,
+                    mapOf(
+                        "loanAmount" to newLoanAmount,
+                        "remainingMonths" to newRemainingMonths,
+                        "monthlyPayment" to newMonthlyPayment
+                    )
+                )
+                tx.set(transactionsCol.document(id), record)
+            }.await()
+            Result.Success(committedTx!!)
+        } catch (e: Exception) {
+            Result.Error(e)
+        }
+    }
+
+    override suspend fun getTodayOutgoingTransferTotal(accountId: String): Double {
+        return try {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val startOfDayMs = cal.timeInMillis
+            val snap = transactionsCol.whereEqualTo("fromAccountId", accountId).get().await()
+            snap.toTransactionsSafe()
+                .filter { tx ->
+                    tx.toType() == TransactionType.TRANSFER &&
+                        tx.toStatus() != TransactionStatus.FAILED &&
+                        tx.timestamp.toDate().time >= startOfDayMs
+                }
+                .sumOf { it.amount }
+        } catch (_: Exception) {
+            0.0
+        }
+    }
+
     override suspend fun deposit(accountId: String, amount: Double, otp: String, description: String): Result<Unit> {
+        val amtErr = TransactionAnalyticsHelper.validateTransactionAmount(amount)
+        if (amtErr != null) return Result.Error(Exception(amtErr))
         return try {
             val txId = UUID.randomUUID().toString()
             firestore.runTransaction { tx ->
                 val ref = accountsCol.document(accountId)
                 val snap = tx.get(ref)
-                if (!snap.exists() || snap.getBoolean("active") == false) {
-                    throw Exception("Tài khoản không tồn tại hoặc đã bị khóa")
-                }
-                val current = snap.getDouble("balance") ?: 0.0
-                val accNumber = snap.getString("accountNumber") ?: ""
+                val acc = snap.toVerifiedAccount()
+                val permErr = TransactionAnalyticsHelper.validateAccountTypePermission(acc, "DEPOSIT")
+                if (permErr != null) throw Exception(permErr)
+                val current = acc!!.balance
+                val accNumber = acc.accountNumber
                 tx.update(ref, "balance", current + amount)
 
                 val record = Transaction().apply {
@@ -235,15 +426,17 @@ class AccountRepositoryImpl @Inject constructor(
     }
 
     override suspend fun withdraw(accountId: String, amount: Double, otp: String, description: String): Result<Unit> {
+        val amtErr = TransactionAnalyticsHelper.validateTransactionAmount(amount)
+        if (amtErr != null) return Result.Error(Exception(amtErr))
         return try {
             val txId = UUID.randomUUID().toString()
             firestore.runTransaction { tx ->
                 val ref = accountsCol.document(accountId)
                 val snap = tx.get(ref)
-                if (!snap.exists() || snap.getBoolean("active") == false) {
-                    throw Exception("Tài khoản không tồn tại hoặc đã bị khóa")
-                }
-                val current = snap.getDouble("balance") ?: 0.0
+                val acc = snap.toVerifiedAccount()
+                val permErr = TransactionAnalyticsHelper.validateAccountTypePermission(acc, "WITHDRAWAL")
+                if (permErr != null) throw Exception(permErr)
+                val current = acc!!.balance
                 if (current < amount) throw Exception("Số dư không đủ")
                 tx.update(ref, "balance", current - amount)
 
@@ -265,6 +458,8 @@ class AccountRepositoryImpl @Inject constructor(
     }
 
     override suspend fun payBill(accountId: String, bill: Bill, otp: String): Result<Transaction> {
+        val amtErr = TransactionAnalyticsHelper.validateTransactionAmount(bill.amount)
+        if (amtErr != null) return Result.Error(Exception(amtErr))
         return try {
             val txId = UUID.randomUUID().toString()
             val billId = bill.billId.ifEmpty { UUID.randomUUID().toString() }
@@ -296,10 +491,10 @@ class AccountRepositoryImpl @Inject constructor(
             firestore.runTransaction { tx ->
                 val ref = accountsCol.document(accountId)
                 val snap = tx.get(ref)
-                if (!snap.exists() || snap.getBoolean("active") == false) {
-                    throw Exception("Tài khoản không tồn tại hoặc đã bị khóa")
-                }
-                val current = snap.getDouble("balance") ?: 0.0
+                val acc = snap.toVerifiedAccount()
+                val permErr = TransactionAnalyticsHelper.validateAccountTypePermission(acc, "BILL_PAYMENT")
+                if (permErr != null) throw Exception(permErr)
+                val current = acc!!.balance
                 if (current < bill.amount) throw Exception("Số dư không đủ để thanh toán hóa đơn")
                 tx.update(ref, "balance", current - bill.amount)
                 tx.set(billsCol.document(billId), paidBill)
@@ -384,10 +579,40 @@ class AccountRepositoryImpl @Inject constructor(
     }
 
     override suspend fun performTransfer(transaction: Transaction): Result<Transaction> {
+        val amtErr = TransactionAnalyticsHelper.validateTransactionAmount(transaction.amount)
+        if (amtErr != null) return Result.Error(Exception(amtErr))
         return try {
             val id = UUID.randomUUID().toString()
+            val isInterbank = transaction.toAccountId.isEmpty() &&
+                transaction.toBankName.isNotBlank() &&
+                transaction.toBankName != MockInterbankHelper.INTERNAL_BANK_NAME
+
+            var resolvedReceiver = transaction.receiverName
+            var resolvedDesc = transaction.description
+            if (isInterbank) {
+                val mockRecip = MockInterbankHelper.lookupAccount(transaction.toAccountNumber, transaction.toBankName)
+                    ?: return Result.Error(Exception("Số tài khoản nhận tại ${transaction.toBankName} không hợp lệ (8–16 chữ số)"))
+                if (resolvedReceiver.isBlank()) {
+                    resolvedReceiver = mockRecip.fullName
+                }
+                val napasRef = MockInterbankHelper.buildNapasReference(id)
+                resolvedDesc = if (resolvedDesc.isBlank()) {
+                    "Chuyển nhanh 24/7 đến ${mockRecip.bankCode} [$napasRef]"
+                } else {
+                    "$resolvedDesc [$napasRef]"
+                }
+            }
+
+            val todayOutgoing = getTodayOutgoingTransferTotal(transaction.fromAccountId)
+            val limitErr = TransactionAnalyticsHelper.validateDailyTransferLimit(todayOutgoing, transaction.amount)
+            if (limitErr != null) {
+                return Result.Error(Exception(limitErr))
+            }
+
             val tx = Transaction(transaction).apply {
                 txId = id
+                receiverName = resolvedReceiver
+                description = resolvedDesc
                 status = TransactionStatus.SUCCESS.name
                 timestamp = Timestamp.now()
             }
@@ -402,12 +627,20 @@ class AccountRepositoryImpl @Inject constructor(
                 } else null
                 val toSnap = toRef?.let { firestoreTx.get(it) }
 
-                val fromBalance = fromSnap.getDouble("balance") ?: 0.0
-                if (!fromSnap.exists() || fromSnap.getBoolean("active") == false) {
-                    throw Exception("Tài khoản nguồn không tồn tại hoặc đã bị khóa")
+                val fromAcc = fromSnap.toVerifiedAccount()
+                val permErr = TransactionAnalyticsHelper.validateAccountTypePermission(fromAcc, "TRANSFER")
+                if (permErr != null) {
+                    throw Exception(permErr)
                 }
-                if (toRef != null && (toSnap == null || !toSnap.exists() || toSnap.getBoolean("active") == false)) {
-                    throw Exception("Tài khoản người nhận không tồn tại hoặc đã bị khóa")
+                val fromBalance = fromAcc!!.balance
+                if (toRef != null) {
+                    val toAcc = toSnap?.toVerifiedAccount()
+                    if (toAcc == null || !toAcc.isActive) {
+                        throw Exception("Tài khoản người nhận không tồn tại hoặc đã bị khóa")
+                    }
+                    if (toAcc.toAccountType() == AccountType.MORTGAGE) {
+                        throw Exception("Không thể chuyển khoản trực tiếp vào Tài khoản Vay thế chấp")
+                    }
                 }
                 val totalDebit = transaction.amount + transaction.fee
                 if (fromBalance < totalDebit) {

@@ -516,6 +516,193 @@ public final class TransactionAnalyticsHelper {
         return null;
     }
 
+    public static final double DAILY_TRANSFER_LIMIT_VND = 200_000_000.0;
+    public static final double DEMAND_SAVING_EARLY_ANNUAL_RATE = 0.5;
+    public static final int SAVING_INTEREST_COOLDOWN_DAYS = 28;
+
+    public static final class SavingInterestBreakdown {
+        private final double principal;
+        private final double annualRate;
+        private final int termMonths;
+        private final double monthlyInterest;
+        private final double termTotalInterest;
+        private final double maturityTotal;
+
+        public SavingInterestBreakdown(
+                double principal,
+                double annualRate,
+                int termMonths,
+                double monthlyInterest,
+                double termTotalInterest,
+                double maturityTotal
+        ) {
+            this.principal = principal;
+            this.annualRate = annualRate;
+            this.termMonths = termMonths;
+            this.monthlyInterest = monthlyInterest;
+            this.termTotalInterest = termTotalInterest;
+            this.maturityTotal = maturityTotal;
+        }
+
+        public double getPrincipal() { return principal; }
+        public double getAnnualRate() { return annualRate; }
+        public int getTermMonths() { return termMonths; }
+        public double getMonthlyInterest() { return monthlyInterest; }
+        public double getTermTotalInterest() { return termTotalInterest; }
+        public double getMaturityTotal() { return maturityTotal; }
+    }
+
+    public static final class MortgageInstallmentBreakdown {
+        private final double remainingPrincipal;
+        private final double annualRate;
+        private final int remainingMonths;
+        private final double principalThisPeriod;
+        private final double interestThisPeriod;
+        private final double totalThisPeriod;
+        private final double biWeeklyAmount;
+        private final double payoffTotal;
+
+        public MortgageInstallmentBreakdown(
+                double remainingPrincipal,
+                double annualRate,
+                int remainingMonths,
+                double principalThisPeriod,
+                double interestThisPeriod,
+                double totalThisPeriod,
+                double biWeeklyAmount,
+                double payoffTotal
+        ) {
+            this.remainingPrincipal = remainingPrincipal;
+            this.annualRate = annualRate;
+            this.remainingMonths = remainingMonths;
+            this.principalThisPeriod = principalThisPeriod;
+            this.interestThisPeriod = interestThisPeriod;
+            this.totalThisPeriod = totalThisPeriod;
+            this.biWeeklyAmount = biWeeklyAmount;
+            this.payoffTotal = payoffTotal;
+        }
+
+        public double getRemainingPrincipal() { return remainingPrincipal; }
+        public double getAnnualRate() { return annualRate; }
+        public int getRemainingMonths() { return remainingMonths; }
+        public double getPrincipalThisPeriod() { return principalThisPeriod; }
+        public double getInterestThisPeriod() { return interestThisPeriod; }
+        public double getTotalThisPeriod() { return totalThisPeriod; }
+        public double getBiWeeklyAmount() { return biWeeklyAmount; }
+        public double getPayoffTotal() { return payoffTotal; }
+    }
+
+    @NonNull
+    public static SavingInterestBreakdown calculateSavingInterest(
+            double principal,
+            double annualRate,
+            int termMonths
+    ) {
+        double safePrincipal = Math.max(0.0, principal);
+        double safeRate = Math.max(0.0, annualRate);
+        int safeTerm = Math.max(1, termMonths);
+        double monthly = safePrincipal * (safeRate / 100.0) / 12.0;
+        double totalInterest = monthly * safeTerm;
+        double maturity = safePrincipal + totalInterest;
+        return new SavingInterestBreakdown(safePrincipal, safeRate, safeTerm, monthly, totalInterest, maturity);
+    }
+
+    public static double calculateEarlyWithdrawalInterest(double principal, int daysHeld) {
+        if (principal <= 0.0 || daysHeld <= 0) {
+            return 0.0;
+        }
+        return principal * (DEMAND_SAVING_EARLY_ANNUAL_RATE / 100.0) * (daysHeld / 365.0);
+    }
+
+    @NonNull
+    public static MortgageInstallmentBreakdown calculateMortgageInstallmentBreakdown(@Nullable Account account) {
+        if (account == null || account.getLoanAmount() <= 0.0 || account.getRemainingMonths() <= 0) {
+            return new MortgageInstallmentBreakdown(0.0, 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        }
+        double remaining = account.getLoanAmount();
+        double annualRate = Math.max(0.0, account.getLoanInterestRate());
+        int months = account.getRemainingMonths();
+        double monthlyRate = annualRate / 100.0 / 12.0;
+        double interestThisPeriod = remaining * monthlyRate;
+
+        double scheduled = account.getMonthlyPayment() > 0.0
+                ? account.getMonthlyPayment()
+                : calculateMortgageMonthlyPayment(remaining, annualRate, months);
+        double totalIfFinal = remaining + interestThisPeriod;
+        double totalThisPeriod;
+        double principalThisPeriod;
+
+        if (months <= 1 || scheduled >= totalIfFinal) {
+            principalThisPeriod = remaining;
+            totalThisPeriod = totalIfFinal;
+        } else {
+            totalThisPeriod = scheduled;
+            principalThisPeriod = Math.max(0.0, Math.min(remaining, scheduled - interestThisPeriod));
+        }
+
+        double roundedPrincipal = Math.round(principalThisPeriod);
+        double roundedInterest = Math.round(interestThisPeriod);
+        double roundedTotal = Math.round(totalThisPeriod);
+        double payoffTotal = Math.round(remaining + interestThisPeriod);
+        return new MortgageInstallmentBreakdown(
+                remaining,
+                annualRate,
+                months,
+                roundedPrincipal,
+                roundedInterest,
+                roundedTotal,
+                Math.round(roundedTotal / 2.0),
+                payoffTotal
+        );
+    }
+
+    @Nullable
+    public static String validateTransactionAmount(double amount) {
+        if (Double.isNaN(amount) || Double.isInfinite(amount) || amount <= 0.0) {
+            return "Số tiền giao dịch phải lớn hơn 0 ₫";
+        }
+        return null;
+    }
+
+    @Nullable
+    public static String validateAccountTypePermission(@Nullable Account account, @NonNull String operation) {
+        if (account == null) {
+            return "Không tìm thấy tài khoản";
+        }
+        if (!account.isActive()) {
+            return "Tài khoản không tồn tại hoặc đã bị khóa";
+        }
+        AccountType type = account.toAccountType();
+        if ("TRANSFER".equals(operation) && type != AccountType.CHECKING) {
+            return "Chỉ Tài khoản Thanh toán (Checking) mới được phép chuyển khoản.";
+        }
+        if ("BILL_PAYMENT".equals(operation) && type != AccountType.CHECKING) {
+            return "Chỉ Tài khoản Thanh toán (Checking) mới được thanh toán hóa đơn & tiện ích.";
+        }
+        if ("DEPOSIT".equals(operation) && type == AccountType.MORTGAGE) {
+            return "Không thể nạp tiền trực tiếp vào Tài khoản Vay. Vui lòng dùng chức năng Thanh toán kỳ vay.";
+        }
+        if (("WITHDRAWAL".equals(operation) || "WITHDRAW".equals(operation)) && type == AccountType.MORTGAGE) {
+            return "Không thể rút tiền trực tiếp từ Tài khoản Vay thế chấp.";
+        }
+        return null;
+    }
+
+    @Nullable
+    public static String validateDailyTransferLimit(double todayOutgoingTransferTotal, double newTransferAmount) {
+        String amtErr = validateTransactionAmount(newTransferAmount);
+        if (amtErr != null) {
+            return amtErr;
+        }
+        double safeToday = Math.max(0.0, todayOutgoingTransferTotal);
+        if (safeToday + newTransferAmount > DAILY_TRANSFER_LIMIT_VND) {
+            double remaining = Math.max(0.0, DAILY_TRANSFER_LIMIT_VND - safeToday);
+            return "Vượt hạn mức chuyển khoản tối đa 200.000.000 ₫/ngày (còn lại "
+                    + BankingFormatters.formatVnd(remaining) + ").";
+        }
+        return null;
+    }
+
     /**
      * Validates whether a bank officer may soft-close an account at the counter.
      * Closed accounts cannot be closed twice, and mortgage loans with remaining debt/terms cannot be closed.
@@ -553,6 +740,103 @@ public final class TransactionAnalyticsHelper {
             return "Số CCCD/CMND phải gồm 9–12 chữ số";
         }
         return null;
+    }
+
+    @Nullable
+    public static String validateSavingInterestCredit(@Nullable Account account, long nowMillis) {
+        if (account == null) {
+            return "Không tìm thấy thông tin tài khoản tiết kiệm";
+        }
+        if (!account.isActive()) {
+            return "Tài khoản đã bị khóa hoặc đã đóng";
+        }
+        if (account.toAccountType() != AccountType.SAVING) {
+            return "Chỉ áp dụng kết toán lãi cho Tài khoản Tiết kiệm";
+        }
+        if (account.getBalance() <= 0.0 || account.getInterestRate() <= 0.0) {
+            return "Số dư và lãi suất phải lớn hơn 0 để tính lãi";
+        }
+        if (account.getLastInterestCreditedAt() != null) {
+            long lastMs = account.getLastInterestCreditedAt().toDate().getTime();
+            long minGapMs = SAVING_INTEREST_COOLDOWN_DAYS * 86_400_000L;
+            if (nowMillis >= lastMs && (nowMillis - lastMs) < minGapMs) {
+                return "Sổ tiết kiệm đã được chi trả lãi kỳ này (gần nhất: "
+                        + BankingFormatters.formatOpenedDate(lastMs)
+                        + "). Vui lòng chờ đủ " + SAVING_INTEREST_COOLDOWN_DAYS + " ngày cho kỳ tiếp theo.";
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    public static String validateDuplicateCustomerIdentity(
+            @NonNull List<User> existingCustomers,
+            @NonNull User candidate
+    ) {
+        String cleanId = candidate.getNationalId().trim().replace(" ", "");
+        String cleanPhone = candidate.getPhoneNumber().trim().replace(" ", "");
+        for (User other : existingCustomers) {
+            if (other == null || other.getUid().equals(candidate.getUid())) {
+                continue;
+            }
+            if (!cleanId.isEmpty() && cleanId.equals(other.getNationalId().trim().replace(" ", ""))) {
+                return "Số CCCD/CMND đã tồn tại trên hồ sơ khách hàng " + other.getFullName();
+            }
+            if (!cleanPhone.isEmpty() && cleanPhone.equals(other.getPhoneNumber().trim().replace(" ", ""))) {
+                return "Số điện thoại đã thuộc về khách hàng " + other.getFullName();
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    public static String validateAccountOpeningRequest(
+            @NonNull User owner,
+            @NonNull AccountType type,
+            double initialOrDisbursementAmount,
+            double loanAmount,
+            @Nullable Double rate,
+            @Nullable String disbursementCheckingId
+    ) {
+        if (!owner.isActive()) {
+            return "Khách hàng đang bị khóa — cần mở khóa trước khi mở tài khoản mới";
+        }
+        if (owner.getNationalId().trim().isEmpty()) {
+            return "Khách hàng chưa cập nhật số CCCD/CMND trong hồ sơ. Vui lòng cập nhật CCCD trước khi mở tài khoản.";
+        }
+        switch (type) {
+            case CHECKING:
+                if (initialOrDisbursementAmount < 0.0) {
+                    return "Số dư ban đầu không hợp lệ";
+                }
+                return null;
+            case SAVING:
+                if (initialOrDisbursementAmount < 100_000.0) {
+                    return "TK Tiết kiệm cần gửi tối thiểu 100.000 ₫";
+                }
+                return validateInterestRate(rate);
+            case MORTGAGE:
+                if (loanAmount < 1_000_000.0) {
+                    return "Số tiền vay tối thiểu 1.000.000 ₫";
+                }
+                String rateErr = validateInterestRate(rate);
+                if (rateErr != null) {
+                    return rateErr;
+                }
+                if (initialOrDisbursementAmount < 0.0) {
+                    return "Số tiền giải ngân không hợp lệ";
+                }
+                if (initialOrDisbursementAmount > loanAmount) {
+                    return "Số tiền giải ngân không được vượt quá dư nợ vay gốc";
+                }
+                if (initialOrDisbursementAmount > 0.0
+                        && (disbursementCheckingId == null || disbursementCheckingId.trim().isEmpty())) {
+                    return "Vui lòng chọn Tài khoản Thanh toán (Checking) để nhận tiền giải ngân, hoặc đặt số tiền giải ngân = 0 ₫";
+                }
+                return null;
+            default:
+                return null;
+        }
     }
 
     private static boolean isAllDigits(@NonNull String s) {

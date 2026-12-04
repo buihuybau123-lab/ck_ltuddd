@@ -18,6 +18,7 @@ import javax.inject.Inject
 data class AuthUiState(
     val isLoading: Boolean = false,
     val error: String? = null,
+    val resetNotice: String? = null,
     val isSuccess: Boolean = false,
     val user: User? = null
 )
@@ -55,6 +56,28 @@ class AuthViewModel @Inject constructor(
 
     fun clearSessionNotice() {
         sessionSecurityManager.clearSignOutNotice()
+    }
+
+    fun sendPasswordReset(email: String) {
+        val cleanEmail = email.trim()
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isLoading = true, error = null, resetNotice = null)
+            when (val res = authRepository.sendPasswordResetEmail(cleanEmail)) {
+                is Result.Success -> _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    resetNotice = "Đã gửi email đặt lại mật khẩu tới $cleanEmail. Vui lòng kiểm tra hộp thư (kể cả Spam)."
+                )
+                is Result.Error -> _uiState.value = _uiState.value.copy(
+                    isLoading = false,
+                    error = res.message
+                )
+                else -> {}
+            }
+        }
+    }
+
+    fun clearResetNotice() {
+        _uiState.value = _uiState.value.copy(resetNotice = null)
     }
 
     fun register(

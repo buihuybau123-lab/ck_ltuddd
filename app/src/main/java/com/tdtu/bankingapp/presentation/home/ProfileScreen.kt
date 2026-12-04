@@ -64,6 +64,12 @@ class ProfileViewModel @Inject constructor(
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
     fun updateProfile(user: User) {
+        val current = currentUser.value
+        if (current != null && current.isEkycVerified && !current.nationalId.isNullOrBlank()
+            && user.nationalId != current.nationalId) {
+            _errorMessage.value = "CCCD/CMND đã định danh eKYC, vui lòng liên hệ Nhân viên ngân hàng nếu cần chỉnh sửa."
+            return
+        }
         val err = TransactionAnalyticsHelper.validateCustomerProfile(
             user.fullName,
             user.phoneNumber,
@@ -92,19 +98,53 @@ class ProfileViewModel @Inject constructor(
         }
     }
 
-    fun saveSmartOtpPin(user: User, pin: String) {
+    fun recordSmartOtpFailure(user: User, onOutcome: (Int, Boolean) -> Unit) {
+        viewModelScope.launch {
+            when (val res = authRepository.recordSmartOtpPinFailure(user.uid, SecurityCryptoHelper.MAX_PIN_ATTEMPTS)) {
+                is Result.Success -> onOutcome(res.data.first, res.data.second)
+                else -> onOutcome(user.smartOtpFailedAttempts + 1, false)
+            }
+        }
+    }
+
+    fun saveSmartOtpPin(
+        user: User,
+        newPin: String,
+        currentPin: String? = null,
+        isChangeFlow: Boolean = false,
+        onSuccess: () -> Unit = {}
+    ) {
+        val formatErr = SecurityCryptoHelper.validateSmartOtpPinFormat(
+            newPin,
+            if (isChangeFlow) currentPin else null
+        )
+        if (formatErr != null) {
+            _errorMessage.value = formatErr
+            return
+        }
+        if (isChangeFlow && !SecurityCryptoHelper.verifyTransactionPin(
+                user.uid,
+                currentPin.orEmpty(),
+                user.smartOtpPinHash
+            )
+        ) {
+            _errorMessage.value = "Mã PIN SmartOTP hiện tại không đúng"
+            return
+        }
         viewModelScope.launch {
             _isSaving.value = true
             _errorMessage.value = null
-            val hash = SecurityCryptoHelper.hashTransactionPin(user.uid, pin)
-            when (val res = authRepository.saveSecuritySetup(user.uid, hash)) {
+            val creds = SecurityCryptoHelper.enrollLocalSmartOtpDevice(appContext, user.uid)
+            val hash = SecurityCryptoHelper.hashTransactionPin(user.uid, newPin)
+            when (val res = authRepository.saveSecuritySetup(user.uid, hash, creds.deviceId)) {
                 is Result.Success -> {
-                    _statusMessage.value = "Đã kích hoạt Mã PIN SmartOTP bảo mật 2FA!"
+                    _statusMessage.value = "Đã kích hoạt SmartOTP Soft-Token gắn thiết bị này!"
                     BankingNotificationHelper.notifyOperationSuccess(
                         appContext,
                         "Cài đặt SmartOTP thành công",
-                        "Đã cập nhật mã PIN SmartOTP bảo mật giao dịch 2FA."
+                        "Đã gắn SmartOTP Soft-Token (HMAC-SHA256) với thiết bị hiện tại."
                     )
+                    onSuccess()
                 }
                 is Result.Error -> _errorMessage.value = "Lỗi: ${res.message}"
                 else -> {}
@@ -211,52 +251,232 @@ fun ProfileScreen(
     }
 
     if (showPinDialog && user != null) {
+        val currentUserObj = user!!
+        val hasRemotePin = currentUserObj.smartOtpPinHash.isNotBlank()
+        val isDeviceBound = SecurityCryptoHelper.isSmartOtpBoundToThisDevice(
+            context, currentUserObj.uid, currentUserObj.smartOtpDeviceId
+        )
+        val isChangeFlow = hasRemotePin && !currentUserObj.isSmartOtpLocked && isDeviceBound
+        val scope = rememberCoroutineScope()
+        val sessionKey = remember(currentUserObj.uid, isChangeFlow) { "pin_setup_${UUID.randomUUID()}" }
+
+        var sentOtp by remember { mutableStateOf("") }
+        var otpExpiresAt by remember { mutableLongStateOf(0L) }
+        var secondsLeft by remember { mutableIntStateOf(0) }
+        var isSendingOtp by remember { mutableStateOf(false) }
+        var deliveryNotice by remember { mutableStateOf<String?>(null) }
+        var otpInput by remember { mutableStateOf("") }
+        var wrongOtpAttempts by remember { mutableIntStateOf(0) }
+
+        var currentPin by remember { mutableStateOf("") }
         var newPin by remember { mutableStateOf("") }
         var confirmPin by remember { mutableStateOf("") }
         var pinErr by remember { mutableStateOf<String?>(null) }
+        var checkingOldPin by remember { mutableStateOf(false) }
+
+        LaunchedEffect(otpExpiresAt) {
+            if (otpExpiresAt <= 0L) return@LaunchedEffect
+            while (true) {
+                val rem = ((otpExpiresAt - System.currentTimeMillis() + 999L) / 1000L).toInt()
+                if (rem <= 0) {
+                    secondsLeft = 0
+                    break
+                }
+                secondsLeft = rem
+                kotlinx.coroutines.delay(1000L)
+            }
+        }
 
         AlertDialog(
-            onDismissRequest = { showPinDialog = false },
-            title = { Text("Thiết lập Mã PIN SmartOTP (6 số)", fontWeight = FontWeight.Bold) },
+            onDismissRequest = { if (!checkingOldPin) showPinDialog = false },
+            title = {
+                Text(
+                    when {
+                        currentUserObj.isSmartOtpLocked -> "Mở khóa & Cài lại SmartOTP"
+                        isChangeFlow -> "Đổi Mã PIN SmartOTP"
+                        hasRemotePin -> "Kích hoạt SmartOTP trên máy này"
+                        else -> "Kích hoạt SmartOTP Soft-Token"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        "Mã PIN giao dịch được mã hóa SHA-256, dùng để ký xác nhận mọi giao dịch chuyển tiền & thanh toán.",
+                        if (isChangeFlow) {
+                            "Để đổi PIN SmartOTP, bắt buộc xác thực PIN hiện tại và mã OTP gửi về Email ${currentUserObj.email}."
+                        } else {
+                            "Kích hoạt SmartOTP Soft-Token gắn với thiết bị này (HMAC-SHA256). Bắt buộc xác thực qua OTP Email ${currentUserObj.email}."
+                        },
                         fontSize = 12.sp, color = BankTextMuted
                     )
+
+                    OutlinedButton(
+                        enabled = !isSendingOtp && secondsLeft == 0,
+                        onClick = {
+                            val now = System.currentTimeMillis()
+                            if (!OtpDeliveryService.tryAcquireSendSlot(sessionKey, now, OtpDeliveryService.OTP_COOLDOWN_MS)) {
+                                return@OutlinedButton
+                            }
+                            isSendingOtp = true
+                            pinErr = null
+                            deliveryNotice = null
+                            val otp = BankingFormatters.generateOtp()
+                            sentOtp = otp
+                            wrongOtpAttempts = 0
+                            otpExpiresAt = now + OtpDeliveryService.OTP_COOLDOWN_MS
+                            secondsLeft = 60
+                            scope.launch {
+                                val res = OtpDeliveryHelper.deliverOtp(
+                                    email = currentUserObj.email,
+                                    otpCode = otp,
+                                    amountText = "Cài đặt / Đổi PIN SmartOTP"
+                                )
+                                isSendingOtp = false
+                                if (res.isDelivered) {
+                                    deliveryNotice = res.notice
+                                } else {
+                                    OtpDeliveryService.releaseSendSlot(sessionKey)
+                                    sentOtp = ""
+                                    otpExpiresAt = 0L
+                                    secondsLeft = 0
+                                    pinErr = res.notice
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isSendingOtp) {
+                            CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(
+                            when {
+                                isSendingOtp -> "Đang gửi OTP về Email..."
+                                secondsLeft > 0 -> "Đã gửi OTP Email (${secondsLeft}s)"
+                                sentOtp.isEmpty() -> "Gửi mã OTP về Email"
+                                else -> "Gửi lại mã OTP về Email"
+                            },
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    deliveryNotice?.let {
+                        Text(it, fontSize = 11.sp, color = BankBlue)
+                    }
+
+                    OutlinedTextField(
+                        value = otpInput,
+                        onValueChange = { if (it.length <= 6) { otpInput = it.filter { c -> c.isDigit() }; pinErr = null } },
+                        label = { Text("Mã OTP 6 số từ Email") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (isChangeFlow) {
+                        OutlinedTextField(
+                            value = currentPin,
+                            onValueChange = { if (it.length <= 6) { currentPin = it.filter { c -> c.isDigit() }; pinErr = null } },
+                            label = { Text("Mã PIN SmartOTP hiện tại (6 số)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     OutlinedTextField(
                         value = newPin,
                         onValueChange = { if (it.length <= 6) { newPin = it.filter { c -> c.isDigit() }; pinErr = null } },
-                        label = { Text("Nhập mã PIN 6 số") },
+                        label = { Text("Mã PIN SmartOTP mới (6 số)") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = confirmPin,
                         onValueChange = { if (it.length <= 6) { confirmPin = it.filter { c -> c.isDigit() }; pinErr = null } },
-                        label = { Text("Xác nhận lại mã PIN") },
+                        label = { Text("Xác nhận lại mã PIN mới") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         isError = pinErr != null,
-                        supportingText = pinErr?.let { { Text(it) } },
-                        singleLine = true
+                        supportingText = pinErr?.let { { Text(it, color = BankRed) } } ?: {
+                            Text("Tránh PIN đơn giản như 000000, 123456, 121212.", fontSize = 11.sp)
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    when {
-                        newPin.length != 6 -> pinErr = "Mã PIN phải đủ 6 chữ số"
-                        newPin != confirmPin -> pinErr = "Mã PIN không khớp"
-                        else -> {
-                            viewModel.saveSmartOtpPin(user!!, newPin)
-                            showPinDialog = false
+                Button(
+                    enabled = !checkingOldPin && !isSaving,
+                    onClick = {
+                        when {
+                            sentOtp.isEmpty() -> pinErr = "Vui lòng bấm gửi mã OTP về Email trước"
+                            System.currentTimeMillis() > otpExpiresAt -> pinErr = "Mã OTP Email đã hết hạn (60s), vui lòng gửi lại"
+                            otpInput.length != 6 -> pinErr = "Vui lòng nhập đủ 6 số OTP từ Email"
+                            otpInput != sentOtp -> {
+                                wrongOtpAttempts += 1
+                                val rem = OtpDeliveryService.MAX_OTP_WRONG_ATTEMPTS - wrongOtpAttempts
+                                if (rem <= 0) {
+                                    sentOtp = ""
+                                    otpExpiresAt = 0L
+                                    secondsLeft = 0
+                                    otpInput = ""
+                                    pinErr = "Nhập sai OTP Email quá 5 lần! Mã OTP đã hủy, vui lòng gửi lại."
+                                } else {
+                                    pinErr = "Mã OTP Email không đúng (còn $rem lần thử)"
+                                }
+                            }
+                            isChangeFlow && !SecurityCryptoHelper.verifyTransactionPin(
+                                currentUserObj.uid,
+                                currentPin,
+                                currentUserObj.smartOtpPinHash
+                            ) -> {
+                                checkingOldPin = true
+                                viewModel.recordSmartOtpFailure(currentUserObj) { attempts, locked ->
+                                    checkingOldPin = false
+                                    if (locked) {
+                                        showPinDialog = false
+                                        viewModel.setError("Đã nhập sai PIN cũ $attempts lần. SmartOTP đã bị khóa, hãy mở khóa lại bằng OTP Email.")
+                                    } else {
+                                        val remPin = (SecurityCryptoHelper.MAX_PIN_ATTEMPTS - attempts).coerceAtLeast(1)
+                                        pinErr = "Mã PIN hiện tại không đúng (còn $remPin lần thử trước khi khóa SmartOTP)"
+                                    }
+                                }
+                            }
+                            else -> {
+                                val fmtErr = SecurityCryptoHelper.validateSmartOtpPinFormat(
+                                    newPin,
+                                    if (isChangeFlow) currentPin else null
+                                )
+                                when {
+                                    fmtErr != null -> pinErr = fmtErr
+                                    newPin != confirmPin -> pinErr = "Mã PIN mới xác nhận không khớp"
+                                    else -> {
+                                        viewModel.saveSmartOtpPin(
+                                            user = currentUserObj,
+                                            newPin = newPin,
+                                            currentPin = if (isChangeFlow) currentPin else null,
+                                            isChangeFlow = isChangeFlow,
+                                            onSuccess = { showPinDialog = false }
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                }) { Text("Lưu PIN") }
+                ) { Text("Xác nhận & Lưu") }
             },
-            dismissButton = { TextButton(onClick = { showPinDialog = false }) { Text("Hủy") } }
+            dismissButton = {
+                TextButton(enabled = !checkingOldPin, onClick = { showPinDialog = false }) { Text("Hủy") }
+            }
         )
     }
 
@@ -442,11 +662,24 @@ fun ProfileScreen(
                     }
 
                     val hasPin = user?.smartOtpPinHash?.isNotBlank() == true
+                    val smartOtpLocked = user?.isSmartOtpLocked == true
+                    val smartOtpBoundHere = user != null && SecurityCryptoHelper.isSmartOtpBoundToThisDevice(
+                        context, user!!.uid, user!!.smartOtpDeviceId
+                    )
                     Text(
-                        if (hasPin) "SmartOTP PIN: Đã kích hoạt (SHA-256) • Giao dịch >= 5TR dùng thêm Khuôn mặt eKYC"
-                        else "SmartOTP PIN: Chưa cài đặt (khuyến nghị cài 6 số để ký giao dịch nhanh)",
+                        when {
+                            !hasPin -> "SmartOTP Soft-Token: Chưa kích hoạt (bắt buộc xác thực Email khi cài)"
+                            smartOtpLocked -> "SmartOTP đang BỊ KHÓA do nhập sai PIN quá ${SecurityCryptoHelper.MAX_PIN_ATTEMPTS} lần — Bấm để mở khóa qua OTP Email"
+                            !smartOtpBoundHere -> "SmartOTP đang gắn với thiết bị khác — Kích hoạt lại trên máy này qua OTP Email"
+                            else -> "SmartOTP Soft-Token: Đã gắn thiết bị này (HMAC-SHA256) • Giao dịch >= 5TR kèm Khuôn mặt eKYC"
+                        },
                         fontSize = 12.sp,
-                        color = if (hasPin) BankGreen else BankTextMuted
+                        color = when {
+                            smartOtpLocked -> BankRed
+                            hasPin && smartOtpBoundHere -> BankGreen
+                            hasPin -> Color(0xFFB45309)
+                            else -> BankTextMuted
+                        }
                     )
                     Button(
                         onClick = { showPinDialog = true },
@@ -455,7 +688,15 @@ fun ProfileScreen(
                     ) {
                         Icon(Icons.Default.Pin, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (hasPin) "Đổi PIN SmartOTP" else "Cài PIN SmartOTP (6 số)", fontSize = 13.sp)
+                        Text(
+                            when {
+                                !hasPin -> "Kích hoạt SmartOTP"
+                                smartOtpLocked -> "Mở khóa & Cài lại SmartOTP"
+                                !smartOtpBoundHere -> "Kích hoạt SmartOTP trên máy này"
+                                else -> "Đổi PIN SmartOTP"
+                            },
+                            fontSize = 13.sp
+                        )
                     }
 
                     HorizontalDivider(color = BankCardBorder)
@@ -548,10 +789,16 @@ fun ProfileScreen(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                 singleLine = true, modifier = Modifier.fillMaxWidth()
             )
+            val isIdLocked = user?.isEkycVerified == true && !user?.nationalId.isNullOrBlank()
             OutlinedTextField(
-                value = nationalId, onValueChange = { nationalId = it.filter { c -> c.isDigit() } },
+                value = nationalId,
+                onValueChange = { if (!isIdLocked) nationalId = it.filter { c -> c.isDigit() } },
+                readOnly = isIdLocked,
                 label = { Text("CCCD / CMND") },
                 leadingIcon = { Icon(Icons.Default.Badge, null) },
+                supportingText = if (isIdLocked) {
+                    { Text("Đã định danh eKYC — liên hệ Nhân viên ngân hàng tại quầy nếu cần thay đổi CCCD", fontSize = 11.sp) }
+                } else null,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 singleLine = true, modifier = Modifier.fillMaxWidth()
             )

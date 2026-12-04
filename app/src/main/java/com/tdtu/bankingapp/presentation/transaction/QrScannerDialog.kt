@@ -37,6 +37,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.tdtu.bankingapp.presentation.theme.BankBlue
 import com.tdtu.bankingapp.presentation.theme.BankGold
+import com.tdtu.bankingapp.util.MockInterbankHelper
 import java.util.concurrent.Executors
 
 @OptIn(ExperimentalGetImage::class)
@@ -194,15 +195,6 @@ fun QrScannerDialog(
 }
 
 private fun parseQrContent(raw: String): Triple<String, String, String?> {
-    // Expected format from HomeScreen: "TDTUBANK|<accountNumber>|<fullName>"
-    return if (raw.startsWith("TDTUBANK|")) {
-        val parts = raw.split("|")
-        val acc = parts.getOrNull(1)?.trim() ?: ""
-        val name = parts.getOrNull(2)?.trim()?.takeIf { it.isNotEmpty() }
-        Triple(acc, "TDTU Bank", name)
-    } else {
-        // Fallback: extract digits as account number
-        val digits = raw.filter { it.isDigit() }
-        Triple(digits.ifEmpty { raw.trim() }, "TDTU Bank", null)
-    }
+    val parsed = MockInterbankHelper.parseQrContent(raw)
+    return Triple(parsed.accountNumber, parsed.bankName, parsed.recipientHint)
 }

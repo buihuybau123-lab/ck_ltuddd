@@ -7,6 +7,7 @@ import com.tdtu.bankingapp.domain.repository.AuthRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,8 @@ class SessionSecurityManager @Inject constructor(
     private var backgroundedElapsedMs: Long? = null
     private var lastWallWriteElapsedMs: Long = 0L
     private var isSigningOut: Boolean = false
+    private var userMonitorJob: Job? = null
+    private var monitoredUid: String? = null
 
     private val _warningSecondsLeft = MutableStateFlow<Long?>(null)
     val warningSecondsLeft: StateFlow<Long?> = _warningSecondsLeft.asStateFlow()
@@ -48,12 +51,33 @@ class SessionSecurityManager @Inject constructor(
     val navEvents: SharedFlow<SessionNavEvent> = _navEvents.asSharedFlow()
 
     private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-        if (firebaseAuth.currentUser == null) {
+        val currentUid = firebaseAuth.currentUser?.uid
+        if (currentUid == null) {
+            monitoredUid = null
+            userMonitorJob?.cancel()
+            userMonitorJob = null
             backgroundedElapsedMs = null
             _warningSecondsLeft.value = null
             lastActiveElapsedMs = SystemClock.elapsedRealtime()
-        } else if (lastWallWriteElapsedMs == 0L) {
-            lastActiveElapsedMs = SystemClock.elapsedRealtime()
+        } else {
+            if (lastWallWriteElapsedMs == 0L) {
+                lastActiveElapsedMs = SystemClock.elapsedRealtime()
+            }
+            if (monitoredUid != currentUid || userMonitorJob?.isActive != true) {
+                monitoredUid = currentUid
+                userMonitorJob?.cancel()
+                userMonitorJob = scope.launch {
+                    authRepository.getCurrentUserFlow().collect { user ->
+                        if (user != null && !user.isActive &&
+                            SessionTimeoutHelper.isAuthenticatedRoute(currentRoute)
+                        ) {
+                            forceSignOut(
+                                "Tài khoản của bạn đã bị khóa bởi Nhân viên ngân hàng. Vui lòng liên hệ quầy giao dịch."
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

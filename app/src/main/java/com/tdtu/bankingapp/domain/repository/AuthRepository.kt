@@ -14,9 +14,13 @@ interface AuthRepository {
     suspend fun getAllCustomers(): Result<List<User>>
     suspend fun updateUser(user: User): Result<Unit>
     suspend fun uploadFaceImage(uid: String, imageBytes: ByteArray, faceVector: List<Double> = emptyList()): Result<String>
-    suspend fun saveSecuritySetup(uid: String, smartOtpPinHash: String): Result<Unit>
+    suspend fun saveSecuritySetup(uid: String, smartOtpPinHash: String, smartOtpDeviceId: String = ""): Result<Unit>
+    suspend fun recordSmartOtpPinFailure(uid: String, maxAttempts: Int = 5): Result<Pair<Int, Boolean>>
+    suspend fun resetSmartOtpPinFailures(uid: String): Result<Unit>
     suspend fun updateFingerprintRegistration(uid: String, enabled: Boolean, publicKeyBase64: String = ""): Result<Unit>
     suspend fun changePassword(currentPassword: String, newPassword: String): Result<Unit>
     suspend fun verifyCurrentUserPassword(password: String): Result<Unit>
+    suspend fun sendPasswordResetEmail(email: String): Result<Unit>
+    suspend fun setCustomerActiveStatus(uid: String, active: Boolean): Result<Unit>
     fun getCurrentUserFlow(): Flow<User?>
 }

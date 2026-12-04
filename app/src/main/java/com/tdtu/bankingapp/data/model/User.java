@@ -18,6 +18,9 @@ public class User {
     private String address = "";
     private String dateOfBirth = "";
     private String smartOtpPinHash = "";
+    private String smartOtpDeviceId = "";
+    private int smartOtpFailedAttempts = 0;
+    private boolean smartOtpLocked = false;
     private List<Double> faceVector = new ArrayList<>();
     private boolean fingerprintEnabled = false;
     private long fingerprintRegisteredAt = 0L;
@@ -40,6 +43,9 @@ public class User {
         this.address = other.address;
         this.dateOfBirth = other.dateOfBirth;
         this.smartOtpPinHash = other.smartOtpPinHash;
+        this.smartOtpDeviceId = other.smartOtpDeviceId;
+        this.smartOtpFailedAttempts = other.smartOtpFailedAttempts;
+        this.smartOtpLocked = other.smartOtpLocked;
         this.faceVector = other.faceVector != null ? new ArrayList<>(other.faceVector) : new ArrayList<>();
         this.fingerprintEnabled = other.fingerprintEnabled;
         this.fingerprintRegisteredAt = other.fingerprintRegisteredAt;
@@ -91,6 +97,21 @@ public class User {
 
     public String getSmartOtpPinHash() { return smartOtpPinHash; }
     public void setSmartOtpPinHash(String smartOtpPinHash) { this.smartOtpPinHash = smartOtpPinHash != null ? smartOtpPinHash : ""; }
+
+    public String getSmartOtpDeviceId() { return smartOtpDeviceId; }
+    public void setSmartOtpDeviceId(String smartOtpDeviceId) {
+        this.smartOtpDeviceId = smartOtpDeviceId != null ? smartOtpDeviceId : "";
+    }
+
+    public int getSmartOtpFailedAttempts() { return smartOtpFailedAttempts; }
+    public void setSmartOtpFailedAttempts(int smartOtpFailedAttempts) {
+        this.smartOtpFailedAttempts = Math.max(0, smartOtpFailedAttempts);
+    }
+
+    @PropertyName("smartOtpLocked")
+    public boolean isSmartOtpLocked() { return smartOtpLocked; }
+    @PropertyName("smartOtpLocked")
+    public void setSmartOtpLocked(boolean smartOtpLocked) { this.smartOtpLocked = smartOtpLocked; }
 
     public List<Double> getFaceVector() { return faceVector; }
     public void setFaceVector(List<Double> faceVector) {

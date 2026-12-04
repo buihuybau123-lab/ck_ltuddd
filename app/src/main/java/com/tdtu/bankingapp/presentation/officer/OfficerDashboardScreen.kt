@@ -53,7 +53,8 @@ private enum class OfficerAccountFilter(val label: String) {
     ALL("Tất cả"),
     CHECKING("Thanh toán"),
     SAVING("Tiết kiệm"),
-    MORTGAGE("Vay")
+    MORTGAGE("Vay"),
+    CLOSED("Đã đóng")
 }
 
 private data class PendingOfficerVerification(
@@ -117,6 +118,23 @@ class OfficerViewModel @Inject constructor(
     }
 
     fun createAccountForCustomer(req: CreateAccountRequest) {
+        val owner = _uiState.value.customers.firstOrNull { it.uid == req.customerId }
+        if (owner == null) {
+            _uiState.value = _uiState.value.copy(error = "Không tìm thấy thông tin khách hàng")
+            return
+        }
+        val openErr = TransactionAnalyticsHelper.validateAccountOpeningRequest(
+            owner,
+            req.accountType,
+            req.initialBalance,
+            req.loanAmount,
+            if (req.accountType == AccountType.CHECKING) null else req.interestRate,
+            req.disbursementTargetCheckingId
+        )
+        if (openErr != null) {
+            _uiState.value = _uiState.value.copy(error = openErr)
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             val startCal = Calendar.getInstance()
@@ -150,28 +168,50 @@ class OfficerViewModel @Inject constructor(
             when (val accResult = accountRepository.createAccount(account)) {
                 is Result.Success -> {
                     val created = accResult.data
+                    var fundingError: String? = null
                     if (req.initialBalance > 0.0) {
-                        val desc = if (req.accountType == AccountType.MORTGAGE) {
-                            "Giải ngân khoản vay tại quầy"
+                        val targetAccountId = if (req.accountType == AccountType.MORTGAGE) {
+                            req.disbursementTargetCheckingId
                         } else {
-                            "Nạp tiền mở tài khoản tại quầy"
+                            created.accountId
                         }
-                        accountRepository.deposit(
-                            accountId = created.accountId,
-                            amount = req.initialBalance,
-                            otp = "OFFICER_CUSTOMER_2FA",
-                            description = desc
+                        if (targetAccountId.isNotBlank()) {
+                            val desc = if (req.accountType == AccountType.MORTGAGE) {
+                                "Giải ngân hợp đồng vay ${created.accountNumber} về TK Thanh toán"
+                            } else {
+                                "Nạp tiền mở tài khoản tại quầy"
+                            }
+                            val depRes = accountRepository.deposit(
+                                accountId = targetAccountId,
+                                amount = req.initialBalance,
+                                otp = "OFFICER_CUSTOMER_2FA",
+                                description = desc
+                            )
+                            if (depRes is Result.Error) {
+                                fundingError = depRes.message
+                            }
+                        }
+                    }
+                    if (fundingError != null) {
+                        _uiState.value = _uiState.value.copy(
+                            isLoading = false,
+                            error = "Đã mở STK ${created.accountNumber}, nhưng bước giải ngân/nạp đầu thất bại: $fundingError"
+                        )
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            isLoading = false,
+                            successMessage = if (req.accountType == AccountType.MORTGAGE && req.initialBalance > 0.0) {
+                                "Mở hợp đồng vay ${created.accountNumber} & giải ngân ${req.initialBalance.toVnd()} thành công!"
+                            } else {
+                                "Mở tài khoản thành công (Đã xác thực OTP & eKYC)! Số TK: ${created.accountNumber}"
+                            }
+                        )
+                        BankingNotificationHelper.notifyOperationSuccess(
+                            appContext,
+                            "NV mở tài khoản thành công",
+                            "STK ${created.accountNumber} (${req.accountType.name}) • Số dư/Giải ngân: ${req.initialBalance.toVnd()}"
                         )
                     }
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        successMessage = "Mở tài khoản thành công (Đã xác thực OTP & eKYC)! Số TK: ${created.accountNumber}"
-                    )
-                    BankingNotificationHelper.notifyOperationSuccess(
-                        appContext,
-                        "NV mở tài khoản thành công",
-                        "STK ${created.accountNumber} (${req.accountType.name}) • Số dư: ${req.initialBalance.toVnd()}"
-                    )
                     loadOfficerData()
                 }
                 is Result.Error -> _uiState.value = _uiState.value.copy(
@@ -183,6 +223,11 @@ class OfficerViewModel @Inject constructor(
     }
 
     fun updateCustomerInfo(user: User) {
+        val dupErr = TransactionAnalyticsHelper.validateDuplicateCustomerIdentity(_uiState.value.customers, user)
+        if (dupErr != null) {
+            _uiState.value = _uiState.value.copy(error = dupErr)
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             when (val res = authRepository.updateUser(user)) {
@@ -237,6 +282,19 @@ class OfficerViewModel @Inject constructor(
     }
 
     fun updateAccountInterestRate(account: Account, newRate: Double) {
+        val owner = _uiState.value.customers.firstOrNull { it.uid == account.userId }
+        if (owner != null && !owner.isActive) {
+            _uiState.value = _uiState.value.copy(error = "Khách hàng ${owner.fullName} đang bị khóa, không thể điều chỉnh lãi suất.")
+            return
+        }
+        if (!account.isActive || account.toAccountType() == AccountType.CHECKING) {
+            _uiState.value = _uiState.value.copy(error = "Không thể điều chỉnh lãi suất cho tài khoản này.")
+            return
+        }
+        if (account.toAccountType() == AccountType.MORTGAGE && account.loanAmount <= 0.0 && account.remainingMonths <= 0) {
+            _uiState.value = _uiState.value.copy(error = "Khoản vay đã tất toán, không thể sửa lãi suất.")
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             val updated = Account(account).apply {
@@ -272,6 +330,15 @@ class OfficerViewModel @Inject constructor(
     }
 
     fun performCounterTransaction(account: Account, isDeposit: Boolean, amount: Double) {
+        val owner = _uiState.value.customers.firstOrNull { it.uid == account.userId }
+        if (owner != null && !owner.isActive) {
+            _uiState.value = _uiState.value.copy(error = "Khách hàng ${owner.fullName} đang bị khóa, không thể nạp/rút tại quầy.")
+            return
+        }
+        if (!account.isActive || account.toAccountType() == AccountType.MORTGAGE) {
+            _uiState.value = _uiState.value.copy(error = "Tài khoản này không hỗ trợ nạp/rút tại quầy.")
+            return
+        }
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             val res = if (isDeposit) {
@@ -340,14 +407,75 @@ class OfficerViewModel @Inject constructor(
         }
     }
 
+    fun toggleCustomerActiveStatus(customer: User, active: Boolean) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            when (val res = authRepository.setCustomerActiveStatus(customer.uid, active)) {
+                is Result.Success -> {
+                    val actionLabel = if (active) "Đã mở khóa" else "Đã khóa"
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        successMessage = "$actionLabel tài khoản khách hàng ${customer.fullName}"
+                    )
+                    BankingNotificationHelper.notifyOperationSuccess(
+                        appContext,
+                        "$actionLabel khách hàng",
+                        "Tài khoản đăng nhập của ${customer.fullName} hiện đang ${if (active) "hoạt động" else "bị khóa"}."
+                    )
+                    loadOfficerData()
+                }
+                is Result.Error -> _uiState.value = _uiState.value.copy(
+                    isLoading = false, error = res.message
+                )
+                else -> {}
+            }
+        }
+    }
+
+    fun creditSavingInterest(account: Account) {
+        val owner = _uiState.value.customers.firstOrNull { it.uid == account.userId }
+        if (owner != null && !owner.isActive) {
+            _uiState.value = _uiState.value.copy(error = "Khách hàng ${owner.fullName} đang bị khóa, vui lòng mở khóa trước khi trả lãi.")
+            return
+        }
+        val periodErr = TransactionAnalyticsHelper.validateSavingInterestCredit(account, System.currentTimeMillis())
+        if (periodErr != null) {
+            _uiState.value = _uiState.value.copy(error = periodErr)
+            return
+        }
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            when (val res = accountRepository.creditSavingInterest(account.accountId, "OFFICER_CUSTOMER_2FA")) {
+                is Result.Success -> {
+                    _uiState.value = _uiState.value.copy(
+                        isLoading = false,
+                        successMessage = "Đã cộng ${res.data.toVnd()} tiền lãi tiết kiệm vào TK ${account.accountNumber}"
+                    )
+                    BankingNotificationHelper.notifyOperationSuccess(
+                        appContext,
+                        "Chi trả lãi tiết kiệm thành công",
+                        "+${res.data.toVnd()} đã được cộng vào TK ${account.accountNumber}."
+                    )
+                    loadOfficerData()
+                }
+                is Result.Error -> _uiState.value = _uiState.value.copy(
+                    isLoading = false, error = res.message
+                )
+                else -> {}
+            }
+        }
+    }
+
     fun logout() {
         viewModelScope.launch { authRepository.logout() }
     }
 
+    fun setError(msg: String) { _uiState.value = _uiState.value.copy(successMessage = null, error = msg) }
+
     fun clearMessages() { _uiState.value = _uiState.value.copy(successMessage = null, error = null) }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun OfficerDashboardScreen(
     onLogout: () -> Unit,
@@ -367,6 +495,8 @@ fun OfficerDashboardScreen(
     var editingRateAccount by remember { mutableStateOf<Account?>(null) }
     var counterTxTarget by remember { mutableStateOf<Pair<Account, Boolean>?>(null) }
     var closingAccount by remember { mutableStateOf<Account?>(null) }
+    var creditInterestAccount by remember { mutableStateOf<Account?>(null) }
+    var lockTargetCustomer by remember { mutableStateOf<User?>(null) }
     var pendingVerify by remember { mutableStateOf<PendingOfficerVerification?>(null) }
 
     val stats = remember(uiState.customers, uiState.allAccounts, uiState.transactions) {
@@ -506,7 +636,7 @@ fun OfficerDashboardScreen(
                                 }
                             }
                             items(filteredCustomers, key = { it.uid }) { cust ->
-                                val custAccCount = uiState.allAccounts.count { it.userId == cust.uid }
+                                val custAccCount = uiState.allAccounts.count { it.userId == cust.uid && it.isActive }
                                 val vecSize = cust.faceVector.size
                                 val hasFullBio = cust.isEkycVerified && vecSize >= DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
                                 val hasLegacyBio = cust.isEkycVerified && vecSize in 1 until DeepFaceEmbeddingHelper.MIN_DEEP_HYBRID_SIZE
@@ -563,19 +693,41 @@ fun OfficerDashboardScreen(
                                             IconButton(onClick = { editingCustomer = cust }) {
                                                 Icon(Icons.Default.Edit, "Sửa hồ sơ", tint = BankBlue)
                                             }
-                                            IconButton(onClick = {
-                                                pendingVerify = PendingOfficerVerification(
-                                                    customer = cust,
-                                                    title = "Hỗ trợ đăng ký / cập nhật eKYC",
-                                                    detail = "Xác nhận OTP trước khi lưu dữ liệu khuôn mặt cho ${cust.fullName}",
-                                                    isOtpOnlyForOnboarding = true,
-                                                    onVerifiedExecute = { customerForEkyc = cust }
+                                            IconButton(
+                                                onClick = {
+                                                    if (!cust.isActive) {
+                                                        viewModel.setError("Khách hàng ${cust.fullName} đang bị khóa. Vui lòng mở khóa trước khi hỗ trợ eKYC.")
+                                                        return@IconButton
+                                                    }
+                                                    pendingVerify = PendingOfficerVerification(
+                                                        customer = cust,
+                                                        title = "Hỗ trợ đăng ký / cập nhật eKYC",
+                                                        detail = "Xác nhận OTP trước khi lưu dữ liệu khuôn mặt cho ${cust.fullName}",
+                                                        isOtpOnlyForOnboarding = true,
+                                                        onVerifiedExecute = { customerForEkyc = cust }
+                                                    )
+                                                }
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Face,
+                                                    "Hỗ trợ eKYC",
+                                                    tint = if (cust.isActive) Color(0xFFF59E0B) else BankTextMuted
                                                 )
-                                            }) {
-                                                Icon(Icons.Default.Face, "Hỗ trợ eKYC", tint = Color(0xFFF59E0B))
                                             }
-                                            IconButton(onClick = { customerForNewAccount = cust }) {
-                                                Icon(Icons.Default.AddCard, "Mở TK", tint = BankGreen)
+                                            IconButton(
+                                                onClick = {
+                                                    when {
+                                                        !cust.isActive -> viewModel.setError("Khách hàng ${cust.fullName} đang bị khóa. Hãy mở khóa trước khi mở tài khoản mới.")
+                                                        cust.nationalId.isBlank() -> viewModel.setError("Khách hàng ${cust.fullName} chưa có CCCD/CMND. Hãy cập nhật CCCD trước khi mở TK.")
+                                                        else -> customerForNewAccount = cust
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.AddCard,
+                                                    "Mở TK",
+                                                    tint = if (cust.isActive && cust.nationalId.isNotBlank()) BankGreen else BankTextMuted
+                                                )
                                             }
                                         }
                                     }
@@ -596,9 +748,10 @@ fun OfficerDashboardScreen(
                                 owner.contains(q)
                             val matchesType = when (accountFilter) {
                                 OfficerAccountFilter.ALL -> true
-                                OfficerAccountFilter.CHECKING -> acc.toAccountType() == AccountType.CHECKING
-                                OfficerAccountFilter.SAVING -> acc.toAccountType() == AccountType.SAVING
-                                OfficerAccountFilter.MORTGAGE -> acc.toAccountType() == AccountType.MORTGAGE
+                                OfficerAccountFilter.CHECKING -> acc.isActive && acc.toAccountType() == AccountType.CHECKING
+                                OfficerAccountFilter.SAVING -> acc.isActive && acc.toAccountType() == AccountType.SAVING
+                                OfficerAccountFilter.MORTGAGE -> acc.isActive && acc.toAccountType() == AccountType.MORTGAGE
+                                OfficerAccountFilter.CLOSED -> !acc.isActive
                             }
                             matchesSearch && matchesType
                         }
@@ -615,7 +768,8 @@ fun OfficerDashboardScreen(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
                         )
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 6.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 6.dp)
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             OfficerAccountFilter.entries.forEach { opt ->
@@ -636,17 +790,21 @@ fun OfficerDashboardScreen(
                                 }
                             }
                             items(filteredAccounts, key = { it.accountId }) { acc ->
-                                val ownerName = customerMap[acc.userId]?.fullName ?: "Khách hàng"
+                                val owner = customerMap[acc.userId]
+                                val ownerName = owner?.fullName ?: "Khách hàng"
+                                val ownerLocked = owner != null && !owner.isActive
                                 val accType = acc.toAccountType()
-                                val typeColor = when (accType) {
-                                    AccountType.CHECKING -> BankBlue
-                                    AccountType.SAVING -> BankGreen
-                                    AccountType.MORTGAGE -> Color(0xFF7C3AED)
+                                val typeColor = when {
+                                    !acc.isActive -> BankTextMuted
+                                    accType == AccountType.CHECKING -> BankBlue
+                                    accType == AccountType.SAVING -> BankGreen
+                                    else -> Color(0xFF7C3AED)
                                 }
-                                val typeLabel = when (accType) {
-                                    AccountType.CHECKING -> "Thanh toán"
-                                    AccountType.SAVING -> "Tiết kiệm (${acc.interestRate}%)"
-                                    AccountType.MORTGAGE -> "Vay (${acc.loanInterestRate}%)"
+                                val typeLabel = when {
+                                    !acc.isActive -> "ĐÃ ĐÓNG"
+                                    accType == AccountType.CHECKING -> "Thanh toán"
+                                    accType == AccountType.SAVING -> "Tiết kiệm (${acc.interestRate}%)"
+                                    else -> "Vay (${acc.loanInterestRate}%)"
                                 }
 
                                 Card(
@@ -660,7 +818,11 @@ fun OfficerDashboardScreen(
                                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f)) {
                                                 Text("STK: ${acc.accountNumber}", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                                Text("Chủ TK: $ownerName", fontSize = 12.sp, color = BankTextMuted)
+                                                Text(
+                                                    "Chủ TK: $ownerName" + if (ownerLocked) " (ĐÃ KHÓA)" else "",
+                                                    fontSize = 12.sp,
+                                                    color = if (ownerLocked) BankRed else BankTextMuted
+                                                )
                                             }
                                             Surface(color = typeColor.copy(0.1f), shape = RoundedCornerShape(8.dp)) {
                                                 Text(
@@ -708,45 +870,70 @@ fun OfficerDashboardScreen(
                                         }
 
                                         Spacer(Modifier.height(8.dp))
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            OutlinedButton(
-                                                onClick = { counterTxTarget = acc to true },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                modifier = Modifier.height(34.dp)
+                                        if (!acc.isActive) {
+                                            Text(
+                                                "Tài khoản đã tất toán & đóng — chỉ lưu để tra soát lịch sử.",
+                                                fontSize = 11.sp, color = BankTextMuted
+                                            )
+                                        } else if (ownerLocked) {
+                                            Text(
+                                                "Chủ tài khoản đang bị khóa — mở khóa ở Tab Khách hàng trước khi giao dịch.",
+                                                fontSize = 11.sp, color = BankRed
+                                            )
+                                        } else {
+                                            FlowRow(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
-                                                Text("+ Nạp", fontSize = 11.sp, color = BankGreen)
-                                            }
-                                            OutlinedButton(
-                                                onClick = { counterTxTarget = acc to false },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                modifier = Modifier.height(34.dp)
-                                            ) {
-                                                Text("- Rút", fontSize = 11.sp, color = BankRed)
-                                            }
-                                            if (accType != AccountType.CHECKING) {
-                                                OutlinedButton(
-                                                    onClick = { editingRateAccount = acc },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    modifier = Modifier.height(34.dp)
-                                                ) {
-                                                    Text("Sửa lãi suất", fontSize = 11.sp)
+                                                if (accType != AccountType.MORTGAGE) {
+                                                    OutlinedButton(
+                                                        onClick = { counterTxTarget = acc to true },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Text(if (accType == AccountType.SAVING) "+ Nạp thêm" else "+ Nạp", fontSize = 11.sp, color = BankGreen)
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { counterTxTarget = acc to false },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Text("- Rút", fontSize = 11.sp, color = BankRed)
+                                                    }
                                                 }
-                                            }
-                                            Spacer(Modifier.weight(1f))
-                                            val canCloseAccount = TransactionAnalyticsHelper.validateAccountClosure(acc) == null
-                                            IconButton(
-                                                onClick = { closingAccount = acc },
-                                                modifier = Modifier.size(34.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.HighlightOff,
-                                                    "Đóng TK",
-                                                    tint = if (canCloseAccount) BankRed else BankTextMuted,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
+                                                if (accType == AccountType.SAVING) {
+                                                    OutlinedButton(
+                                                        onClick = { creditInterestAccount = acc },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Text("+ Trả lãi", fontSize = 11.sp, color = BankBlue)
+                                                    }
+                                                }
+                                                val canEditRate = (accType == AccountType.SAVING) ||
+                                                    (accType == AccountType.MORTGAGE && (acc.loanAmount > 0.0 || acc.remainingMonths > 0))
+                                                if (canEditRate) {
+                                                    OutlinedButton(
+                                                        onClick = { editingRateAccount = acc },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Text("Sửa lãi suất", fontSize = 11.sp)
+                                                    }
+                                                }
+                                                val canCloseAccount = TransactionAnalyticsHelper.validateAccountClosure(acc) == null
+                                                IconButton(
+                                                    onClick = { closingAccount = acc },
+                                                    modifier = Modifier.size(34.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.HighlightOff,
+                                                        "Đóng TK",
+                                                        tint = if (canCloseAccount) BankRed else BankTextMuted,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -767,7 +954,11 @@ fun OfficerDashboardScreen(
             onDismiss = { viewingCustomer = null },
             onOpenNewAccount = {
                 viewingCustomer = null
-                customerForNewAccount = cust
+                when {
+                    !cust.isActive -> viewModel.setError("Khách hàng ${cust.fullName} đang bị khóa. Hãy mở khóa trước khi mở tài khoản mới.")
+                    cust.nationalId.isBlank() -> viewModel.setError("Khách hàng ${cust.fullName} chưa có CCCD/CMND. Hãy cập nhật CCCD trước khi mở TK.")
+                    else -> customerForNewAccount = cust
+                }
             },
             onSupportEkyc = {
                 viewingCustomer = null
@@ -778,13 +969,21 @@ fun OfficerDashboardScreen(
                     isOtpOnlyForOnboarding = true,
                     onVerifiedExecute = { customerForEkyc = cust }
                 )
+            },
+            onToggleLock = {
+                viewingCustomer = null
+                lockTargetCustomer = cust
             }
         )
     }
 
     customerForNewAccount?.let { cust ->
+        val custCheckingAccounts = uiState.allAccounts.filter {
+            it.userId == cust.uid && it.isActive && it.toAccountType() == AccountType.CHECKING
+        }
         CreateAccountForCustomerDialog(
             customer = cust,
+            customerCheckingAccounts = custCheckingAccounts,
             onDismiss = { customerForNewAccount = null },
             onCreate = { req ->
                 customerForNewAccount = null
@@ -796,7 +995,11 @@ fun OfficerDashboardScreen(
                 pendingVerify = PendingOfficerVerification(
                     customer = cust,
                     title = "Mở tài khoản $typeLabel",
-                    detail = "Số dư mở TK: ${req.initialBalance.toVnd()}",
+                    detail = if (req.accountType == AccountType.MORTGAGE) {
+                        "Vay gốc: ${req.loanAmount.toVnd()} • Giải ngân: ${req.initialBalance.toVnd()}"
+                    } else {
+                        "Số dư mở TK: ${req.initialBalance.toVnd()}"
+                    },
                     onVerifiedExecute = { viewModel.createAccountForCustomer(req) }
                 )
             }
@@ -806,6 +1009,7 @@ fun OfficerDashboardScreen(
     editingCustomer?.let { origCust ->
         EditCustomerDialog(
             customer = origCust,
+            allCustomers = uiState.customers,
             onDismiss = { editingCustomer = null },
             onRequestEkycSupport = {
                 editingCustomer = null
@@ -908,6 +1112,53 @@ fun OfficerDashboardScreen(
                         viewModel.closeAccount(acc)
                     }
                 }
+            }
+        )
+    }
+
+    creditInterestAccount?.let { acc ->
+        val owner = customerMap[acc.userId]
+        CreditSavingInterestDialog(
+            account = acc,
+            ownerName = owner?.fullName ?: "Khách hàng",
+            onDismiss = { creditInterestAccount = null },
+            onConfirm = {
+                creditInterestAccount = null
+                viewModel.creditSavingInterest(acc)
+            }
+        )
+    }
+
+    lockTargetCustomer?.let { cust ->
+        val willActivate = !cust.isActive
+        AlertDialog(
+            onDismissRequest = { lockTargetCustomer = null },
+            title = { Text(if (willActivate) "Mở khóa khách hàng" else "Khóa tài khoản khách hàng") },
+            text = {
+                Text(
+                    if (willActivate) {
+                        "Xác nhận mở khóa đăng nhập cho khách hàng ${cust.fullName} (${cust.email})?"
+                    } else {
+                        "Khách hàng ${cust.fullName} sẽ không thể đăng nhập hoặc giao dịch cho tới khi được Nhân viên mở khóa. Tiếp tục?"
+                    },
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        lockTargetCustomer = null
+                        viewModel.toggleCustomerActiveStatus(cust, willActivate)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (willActivate) BankGreen else BankRed
+                    )
+                ) {
+                    Text(if (willActivate) "Mở khóa" else "Khóa ngay")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { lockTargetCustomer = null }) { Text("Hủy") }
             }
         )
     }

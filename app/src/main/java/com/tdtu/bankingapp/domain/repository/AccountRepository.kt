@@ -20,6 +20,14 @@ interface AccountRepository {
     suspend fun createAccount(account: Account): Result<Account>
     suspend fun updateAccount(account: Account): Result<Unit>
     suspend fun closeAccount(accountId: String, otp: String = "OFFICER_CUSTOMER_2FA"): Result<Unit>
+    suspend fun creditSavingInterest(accountId: String, otp: String = "OFFICER_INTEREST_CREDIT"): Result<Double>
+    suspend fun payMortgageInstallment(
+        mortgageAccountId: String,
+        sourceCheckingId: String,
+        fullPayoff: Boolean,
+        otp: String = ""
+    ): Result<Transaction>
+    suspend fun getTodayOutgoingTransferTotal(accountId: String): Double
     suspend fun deposit(accountId: String, amount: Double, otp: String = "", description: String = "Nạp tiền vào tài khoản"): Result<Unit>
     suspend fun withdraw(accountId: String, amount: Double, otp: String = "", description: String = "Rút tiền từ tài khoản"): Result<Unit>
     suspend fun payBill(accountId: String, bill: Bill, otp: String = ""): Result<Transaction>
